@@ -144,7 +144,7 @@ To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/rel
 |---|---|---|
 | Vivek Bhatt | [@itsaivivek](https://github.com/itsaivivek) | er.vivek.contact@gmail.com |
 | Tekendra Bhandari | [@tekendraa7](https://github.com/tekendraa7) | tekendraa67@gmail.com |
-| Kishor Bhatt | [@kishorbhatt324](https://github.com/kishorbhatt324) | kishorbhatt154@gmail.com |
+| Kishor Bhatt | [@kishor324](https://github.com/kishor324) | kishorbhatt154@gmail.com |
 
 **Use of AI:** an AI coding assistant (Claude) helped with the update notice, its tests and this README. <!-- TODO: the team adds any other AI use, as the contest rules ask -->
 
