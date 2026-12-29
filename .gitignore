@@ -22,7 +22,6 @@ credentials*.json
 
 # project documents, kept on this computer only
 /docs/
-/README.md
 /GUIDE.md
 AGENTS.md
 CLAUDE.md

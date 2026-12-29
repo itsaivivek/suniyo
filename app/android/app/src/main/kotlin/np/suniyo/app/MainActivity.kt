@@ -84,7 +84,8 @@ class MainActivity : FlutterActivity() {
         val store = Store(this)
         when (call.method) {
             "load" -> result.success(mapOf("server" to store.server, "built_in" to store.builtIn, "token" to store.token, "language" to store.language, "home" to store.home, "waiting_help" to store.waitingHelp,
-                "online" to LinkService.online, "model" to "${Build.MANUFACTURER} ${Build.MODEL}", "version" to packageManager.getPackageInfo(packageName, 0).versionName))
+                "online" to LinkService.online, "model" to "${Build.MANUFACTURER} ${Build.MODEL}", "version" to packageManager.getPackageInfo(packageName, 0).versionName,
+                "build" to Updates.installed(this), "update_later" to store.updateLater))
             "save" -> { // only what is given
                 call.argument<String>("server")?.let { store.server = it }; call.argument<String>("built_in")?.let { store.builtIn = it }; call.argument<String>("token")?.let { store.token = it }
                 call.argument<String>("language")?.let { store.language = it }; call.argument<String>("home")?.let { store.home = it }
@@ -99,6 +100,9 @@ class MainActivity : FlutterActivity() {
             "reply" -> { val id = call.argument<String>("id")!!; val reply = call.argument<String>("reply")!!
                 if (reply != "seen") AlertCenter.close(this, id)
                 thread { val sent = ReplyReceiver.answer(applicationContext, id, reply); main.post { result.success(sent) } } }
+            "update" -> thread { runCatching { Updates.refresh(applicationContext) }; val latest = store.update; main.post { result.success(latest) } }
+            "update_later" -> { store.updateLater = (call.arguments as Number).toLong(); result.success(null) }
+            "download" -> result.success(open(Intent(Intent.ACTION_VIEW, Uri.parse("${store.server}/get/suniyo.apk"))))
             "quiet" -> { Siren.stop(); result.success(null) }
             "siren_on" -> result.success(Siren.playing)
             "lock_again" -> { // back behind the lock: only the alert itself may be used without unlocking

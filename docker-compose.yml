@@ -12,7 +12,7 @@ services:
     env_file: server/.env
     environment: &env { DATABASE_URL: "postgres://suniyo:${DB_PASSWORD}@db:5432/suniyo", ROLE: web }
     ports: ["4000:4000"]
-    volumes: ["./data/suniyo.apk:/app/data/suniyo.apk:ro"]
+    volumes: ["./data/suniyo.apk:/app/data/suniyo.apk:ro", "./data/suniyo.json:/app/data/suniyo.json:ro"]
     depends_on: { db: { condition: service_healthy } }
     restart: unless-stopped
   worker: # sends push, SMS and calls, and collects river data. More people: docker compose up -d --scale worker=3
