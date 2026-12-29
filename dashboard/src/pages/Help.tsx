@@ -47,7 +47,9 @@ function Row({ h, onSend, onChange }: { h: HelpRequest; onSend: () => void; onCh
       <span className={`grid size-12 shrink-0 place-items-center rounded-2xl text-white ${urgent(h.kind) ? "bg-fill-danger" : "bg-fill-accent"}`}><Icon size={24} aria-hidden /></span>
       <div className="min-w-52 flex-1">
         <p className="text-lg leading-snug"><b>{t(...KIND[h.kind])}</b>, {t(`${h.people_count} जना`, `${h.people_count} people`)} <span className="text-sm text-soft tabular-nums">{dayClock(h.created_at)}</span></p>
-        <p>{h.name}, {area(h)}, <a className="text-accent" href={`tel:${h.phone}`}>{h.phone}</a>{h.lat !== null && <> <a className="inline-flex items-center gap-1 text-accent" target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${h.lat}&mlon=${h.lng}#map=17/${h.lat}/${h.lng}`}><MapPin size={15} />{t("नक्सा", "Map")}</a></>}</p>
+        <p>{h.name}, <a className="text-accent" href={`tel:${h.phone}`}>{h.phone}</a></p>
+        <Place h={h} />
+        <p className="text-sm text-soft">{t("दर्ता गरेको टोल", "Registered tole")}: {area(h)}</p>
         {h.note && <p className="font-medium">“{h.note}”</p>}
         {h.special.length > 0 && <p className="text-sm">{h.special.map((s) => t(...SPECIAL[s])).join(", ")}</p>}
         {h.not_received > 0 && h.status === "new" && <p className="font-semibold text-danger">{t("परिवारले पाएन भन्यो", "The family said it did not arrive")}</p>}
@@ -56,6 +58,20 @@ function Row({ h, onSend, onChange }: { h: HelpRequest; onSend: () => void; onCh
       {h.status === "new" && <div className="flex gap-2"><Button look={urgent(h.kind) ? "danger" : "main"} onClick={onSend}>{urgent(h.kind) ? t("टोली पठाउनुहोस्", "Send a team") : t("सामान पठाउनुहोस्", "Send relief")}</Button><Button look="quiet" onClick={() => onChange("cancelled")}>{t("रद्द", "Cancel")}</Button></div>}
       {h.status === "on_the_way" && <div className="flex gap-2"><Button look="plain" onClick={() => onChange("delivered")}>{t("पुर्‍याइयो", "Delivered")}</Button><Button look="quiet" onClick={() => onChange("cancelled")}>{t("रद्द", "Cancel")}</Button></div>}
     </li>
+  );
+}
+
+/** Where the family was when it asked. The registered tole is only where they live. */
+function Place({ h }: { h: HelpRequest }) {
+  const { t } = useWords();
+  if (h.lat === null || h.lng === null) return <p className="flex items-center gap-1 text-sm font-semibold text-warning"><MapPin size={16} aria-hidden />{t("अहिलेको ठाउँ आएको छैन। फोन गरेर सोध्नुहोस्।", "Current location not sent. Call and ask.")}</p>;
+  const m = h.accuracy === null ? null : Math.max(1, Math.round(h.accuracy)), far = m !== null && m >= 1000;
+  const about = m === null ? "" : far ? t(`करिब ${(m / 1000).toFixed(1)} किमि भित्र`, `within about ${(m / 1000).toFixed(1)} km`) : t(`करिब ${m} मिटर भित्र`, `within about ${m} m`);
+  return (
+    <p className="flex flex-wrap items-center gap-x-2">
+      <a className="inline-flex min-h-9 items-center gap-1 font-semibold text-accent underline" target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${h.lat}&mlon=${h.lng}#map=${far ? 14 : 18}/${h.lat}/${h.lng}`}><MapPin size={18} aria-hidden />{t("माग्दा भएको ठाउँ", "Where they asked from")}: {h.lat.toFixed(5)}, {h.lng.toFixed(5)}</a>
+      <span className="text-sm tabular-nums">{[about, h.place_at && dayClock(h.place_at)].filter(Boolean).join(", ")}</span>
+    </p>
   );
 }
 

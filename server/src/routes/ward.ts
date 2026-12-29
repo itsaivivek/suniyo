@@ -166,7 +166,7 @@ export async function wardRoutes(app: FastifyInstance) {
   app.get("/help", async (req) => {
     const { ward_id } = await staffOf(req);
     const requests = await sql`
-      select h.id, h.kind, h.people_count, h.note, h.lat, h.lng, h.status, h.qty, h.handled_by, h.not_received, h.created_at, h.updated_at, h.organisation_id,
+      select h.id, h.kind, h.people_count, h.note, h.lat, h.lng, h.accuracy, h.place_at, h.status, h.qty, h.handled_by, h.not_received, h.created_at, h.updated_at, h.organisation_id,
              p.name, p.phone, p.special, p.members, ar.name_ne as area_ne, ar.name_en as area_en, (select name from organisations o where o.id = h.organisation_id) as organisation
         from help_requests h join people p on p.id = h.person_id left join areas ar on ar.id = p.area_id
        where h.ward_id = ${ward_id} and (h.status in ('new','on_the_way','delivered') or h.updated_at > now() - interval '7 days')

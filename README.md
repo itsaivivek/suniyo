@@ -24,7 +24,7 @@ River levels are already public. What a ward office cannot see is the last step:
 | **Before** | River levels, rain and forecasts for the ward, with the reason for every risk level | The same risk on the phone, in Nepali or English |
 | **Warning** | Choose the toles, write or record a message, send | A siren at full alarm volume, even on silent, over the lock screen |
 | **Answer** | Lists that fill up live: *need help*, *no answer yet*, *safe* | One press: **I am safe** or **I need help** |
-| **Relief** | Rescue and medical first, stock per organisation, a check for repeat deliveries | Ask for help, and confirm that it really arrived |
+| **Relief** | Rescue and medical first, stock per organisation, a check for repeat deliveries | Ask for help with the place where they are right now, and confirm that it really arrived |
 
 ![App: home screen, update notice, help request, and a practice danger alert](images/app.png)
 
@@ -109,7 +109,7 @@ npm run typecheck
 cd app && flutter test && flutter analyze
 ```
 
-The 22 server tests run against a real PostgreSQL database. Among other things they check that an alert reaches a connected phone in under 1.5 seconds (server and phone connection on one computer), that only the chosen tole hears it, that a phone without network gets it later exactly once, and that one ward can never see another ward's people. 4 app tests cover the update notice.
+The 23 server tests run against a real PostgreSQL database. Among other things they check that an alert reaches a connected phone in under 1.5 seconds (server and phone connection on one computer), that only the chosen tole hears it, that a phone without network gets it later exactly once, and that one ward can never see another ward's people. 9 app tests cover the location in a help request and the update notice.
 
 ## App updates
 
@@ -120,7 +120,7 @@ To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/rel
 ## Privacy and safety
 
 - A ward sees only its own people. Anyone can delete their details from the app.
-- Location is asked for only when someone writes a help request, and it is optional.
+- Location is read only when someone asks for help, or presses "Send where I am now" on their request. It is not followed after that, and anyone can leave it out.
 - Passwords and keys are never in this repository.
 - Suniyo adds to official flood warnings. It does not replace them.
 
@@ -139,13 +139,22 @@ To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/rel
 
 ## Team
 
-<!-- TODO: full names and what each person did -->
 | Name | GitHub | Email |
 |---|---|---|
 | Vivek Bhatt | [@itsaivivek](https://github.com/itsaivivek) | er.vivek.contact@gmail.com |
 | Tekendra Bhandari | [@tekendraa7](https://github.com/tekendraa7) | tekendraa67@gmail.com |
 | Kishor Bhatt | [@kishor324](https://github.com/kishor324) | kishorbhatt154@gmail.com |
 
-**Use of AI:** an AI coding assistant (Claude) helped with the update notice, its tests and this README. <!-- TODO: the team adds any other AI use, as the contest rules ask -->
+## Data sources
 
-**Data:** [BIPAD Portal](https://bipadportal.gov.np) (Department of Hydrology and Meteorology), [Open-Meteo](https://open-meteo.com), map by [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+Suniyo does not measure rivers itself. The software fetches this public data automatically. We are not partners of these services, and we have not checked their readings ourselves.
+
+| Source | What Suniyo uses it for |
+|---|---|
+| [BIPAD Portal](https://bipadportal.gov.np), whose station records name `hydrology.gov.np` as their source | River levels, warning and danger levels, and rain. Asked every 10 minutes. |
+| [Open-Meteo](https://open-meteo.com) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), with river data from the Global Flood Awareness System (GloFAS) | Rain forecast and river flow forecast. Asked every 3 hours. |
+| © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL) | The map on the dashboard. |
+
+## Built with AI
+
+We built Suniyo together with AI, and we are open about it. We used Claude (Claude Code) and **[other AI tools: add the names, or delete this]** to write code for the app, the server and the dashboard, to test and debug it, to fix errors and to write this README. The idea and the decisions are ours, and so is the responsibility for the result.

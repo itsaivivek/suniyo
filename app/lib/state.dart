@@ -239,27 +239,50 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   // ---------- help ----------
-  List<Json> get help => [...waitingHelp, ...?(home?['help'] as List?)?.cast<Json>()];
+  List<Json> get help => [...waitingHelp, ...?(home?['help'] as List?)?.cast<Json>().where((h) => !waitingHelp.any((w) => w['id'] == h['id']))];
 
   /// Saved on the phone first, then sent. The id is made once, so sending again never counts twice.
-  Future<bool> askHelp({required String kind, required int people, required String note, Map<String, double>? place}) async {
+  Future<bool> askHelp({required String kind, required int people, required String note, Json? place, Future<Json?>? later}) async {
+    final id = _uuid();
     waitingHelp = [
-      {'id': _uuid(), 'kind': kind, 'people_count': people, 'note': note, 'lat': place?['lat'], 'lng': place?['lng'], 'alert_id': activeAlerts.firstOrNull?['id'], 'status': 'waiting', 'created_at': DateTime.now().toUtc().toIso8601String()},
+      {'id': id, 'kind': kind, 'people_count': people, 'note': note, ...?place, 'alert_id': activeAlerts.firstOrNull?['id'], 'status': 'waiting', 'created_at': DateTime.now().toUtc().toIso8601String()},
       ...waitingHelp,
     ];
     await _keepWaiting();
+    if (later != null) unawaited(later.then((p) async { if (p != null) await addPlace(id, p); }));
     await refresh();
-    return waitingHelp.isEmpty;
+    return !waitingHelp.any((h) => h['id'] == id);
   }
+
+  /// Where the phone is now: {lat, lng, accuracy, place_at}, or {problem}. Read only for a help request.
+  Future<Json> findPlace() async {
+    Json? p;
+    try { p = await Native.place(); } on Exception { p = null; }
+    if (p?['lat'] == null) return {'problem': p?['problem'] ?? 'none'};
+    final at = DateTime.now().subtract(Duration(seconds: (p!['age'] as num).round()));
+    return {'lat': p['lat'], 'lng': p['lng'], 'accuracy': p['accuracy'], 'place_at': at.toUtc().toIso8601String()};
+  }
+
+  /// The place of a request that was already written, sent or not. The server changes nothing but the place.
+  Future<void> addPlace(String id, Json place) async {
+    final h = help.where((h) => h['id'] == id).firstOrNull ?? _sending;
+    if (h == null || h['id'] != id) return;
+    waitingHelp = [{...h, ...place}, ...waitingHelp.where((x) => x['id'] != id)];
+    await _keepWaiting();
+    await refresh();
+  }
+  Json? _sending;
 
   Future<void> _sendWaitingHelp() async {
     for (final h in [...waitingHelp.reversed]) {
       try {
-        await _call('POST', '/help', {for (final k in ['id', 'kind', 'people_count', 'note', 'lat', 'lng', 'alert_id']) k: h[k]});
+        final at = h['place_at'] == null ? null : DateTime.now().difference(DateTime.parse(h['place_at'] as String)).inSeconds;
+        _sending = h;
+        await _call('POST', '/help', {for (final k in ['id', 'kind', 'people_count', 'note', 'lat', 'lng', 'accuracy', 'alert_id']) k: h[k], 'place_age': at == null ? null : max(0, at)});
       } on Problem catch (p) {
         if (p.code != 'CHECK_INPUT') rethrow; // keep it for later
       }
-      waitingHelp = waitingHelp.where((x) => x['id'] != h['id']).toList();
+      waitingHelp = waitingHelp.where((x) => !identical(x, h)).toList(); // one that got its place meanwhile stays, and goes again
       await _keepWaiting();
     }
   }
