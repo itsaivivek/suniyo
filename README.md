@@ -140,10 +140,11 @@ To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/rel
 ## Team
 
 <!-- TODO: full names and what each person did -->
-| Name | GitHub | Work |
+| Name | GitHub | Email |
 |---|---|---|
-| _to be added_ | [@itsaivivek](https://github.com/itsaivivek) | _to be added_ |
-| _to be added_ | [@tekendraa7](https://github.com/tekendraa7) | _to be added_ |
+| Vivek Bhatt | [@itsaivivek](https://github.com/itsaivivek) | er.vivek.contact@gmail.com |
+| Tekendra Bhandari | [@tekendraa7](https://github.com/tekendraa7) | tekendraa67@gmail.com |
+| Kishor Bhatt | [@kishorbhatt324](https://github.com/kishorbhatt324) | kishorbhatt154@gmail.com |
 
 **Use of AI:** an AI coding assistant (Claude) helped with the update notice, its tests and this README. <!-- TODO: the team adds any other AI use, as the contest rules ask -->
 
