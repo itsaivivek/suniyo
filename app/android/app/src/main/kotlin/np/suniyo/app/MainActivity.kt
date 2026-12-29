@@ -114,6 +114,8 @@ class MainActivity : FlutterActivity() {
             "sms" -> result.success(open(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", call.argument<String>("phone")!!, null)).putExtra("sms_body", call.argument<String>("text"))))
             "map" -> { val at = "${call.argument<Double>("lat")},${call.argument<Double>("lng")}"
                 result.success(open(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$at?q=$at(${Uri.encode(call.argument<String>("name"))})")))) }
+            "open_url" -> { val uri = Uri.parse(call.arguments as String)
+                result.success(if (uri.scheme == "https" || uri.scheme == "http") open(Intent(Intent.ACTION_VIEW, uri)) else false) }
             "place" -> place(result)
             else -> result.notImplemented()
         }

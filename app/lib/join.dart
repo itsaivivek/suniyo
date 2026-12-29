@@ -71,11 +71,12 @@ class _ProfileFormState extends State<ProfileForm> {
   late final name = TextEditingController(text: me?['name'] as String?);
   late final phone = TextEditingController(text: (me?['phone'] as String?)?.replaceFirst('+977', ''));
   final code = TextEditingController();
+  final linkCode = TextEditingController();
   late String? ward = me?['ward_id'] as String?;
   late String? area = me?['area_id'] as String?;
   late int members = me?['members'] as int? ?? 4;
   late final special = {...?(me?['special'] as List?)?.cast<String>()};
-  bool busy = false, codeSent = false;
+  bool busy = false, codeSent = false, needLinkCode = false;
   String? problem;
 
   List<Json> get wards => ((app.config?['wards'] as List?) ?? []).cast<Json>();
@@ -100,9 +101,17 @@ class _ProfileFormState extends State<ProfileForm> {
         await app.askCode(phone.text);
         codeSent = true;
       } else {
-        await app.join({...form, 'phone': phone.text, if (codeSent) 'code': code.text.trim()});
+        await app.join({
+          ...form,
+          'phone': phone.text,
+          if (codeSent) 'code': code.text.trim(),
+          if (linkCode.text.trim().isNotEmpty) 'link_code': linkCode.text.trim(),
+        });
       }
-    } catch (e) { problem = app.problem(e); }
+    } catch (e) {
+      if (e is Problem && e.code == 'PHONE_ALREADY_REGISTERED') needLinkCode = true;
+      problem = app.problem(e);
+    }
     if (mounted) setState(() => busy = false);
   }
 
@@ -140,6 +149,7 @@ class _ProfileFormState extends State<ProfileForm> {
         Text(app.t('छन् भने मद्दत पहिला पुर्‍याउन सजिलो हुन्छ।', 'It helps the ward reach them first.'), style: TextStyle(color: Look.of(context).soft)), const SizedBox(height: 8),
         Wrap(spacing: 8, runSpacing: 8, children: [for (final MapEntry(:key, value: (ne, en)) in specials.entries) Choice(app.t(ne, en), on: special.contains(key), onTap: () => setState(() => special.contains(key) ? special.remove(key) : special.add(key)))]),
         if (codeSent) ...[const SizedBox(height: 16), TextField(controller: code, keyboardType: TextInputType.number, maxLength: 6, autofillHints: const [AutofillHints.oneTimeCode], decoration: fieldLook(context, app.t('SMS मा आएको कोड', 'Code from the SMS')))],
+        if (needLinkCode) ...[const SizedBox(height: 16), TextField(controller: linkCode, keyboardType: TextInputType.number, maxLength: 6, decoration: fieldLook(context, app.t('वेब दर्ताको 6 अंकको लिङ्क कोड', '6-digit link code from web registration'), hint: app.t('वडा कार्यालयबाट पनि नयाँ कोड लिन सकिन्छ।', 'You can also ask your ward office for a new code.')))],
         if (problem != null) Padding(padding: const EdgeInsets.only(top: 14), child: Text(problem!, style: TextStyle(color: Look.of(context).risk('danger'), fontWeight: FontWeight.w600))),
         const SizedBox(height: 18),
         BigButton(!widget.joining ? app.t('राख्नुहोस्', 'Save') : app.config!['verify_phone'] == true && !codeSent ? app.t('कोड माग्नुहोस्', 'Send me a code') : app.t('सुरु गर्नुहोस्', 'Start'), busy: busy, onPressed: _save),

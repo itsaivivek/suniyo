@@ -6,11 +6,12 @@ import { sql, type Sql } from "./db.ts";
 export type News =
   | { type: "alert"; id: string }
   | { type: "alert_cancelled"; id: string }
-  | { type: "person"; person_id: string }                       // something about this person's help request changed
-  | { type: "changed"; ward_id: string; what: "alerts" | "help" | "people" | "risk" | "stock" };
+  | { type: "person"; person_id: string }                       // something about this person's help request or verification changed
+  | { type: "changed"; ward_id: string; what: "alerts" | "help" | "people" | "risk" | "stock" | "campaigns" }
+  | { type: "admin_changed"; what: "wards" | "people" | "alerts" | "help" };
 
 interface Phone { ws: WebSocket; device_id: string; person_id: string }
-interface Dashboard { ws: WebSocket; ward_id: string }
+interface Dashboard { ws: WebSocket; ward_id: string | null; super_admin: boolean }
 const phones = new Map<string, Set<Phone>>(); // by person
 const dashboards = new Set<Dashboard>();
 const alive = new WeakMap<WebSocket, boolean>();
@@ -44,8 +45,10 @@ async function onNews(news: News) {
     toPeople(phones.keys(), news); // phones that never had it ignore this
   } else if (news.type === "person") {
     toPeople([news.person_id], { type: "help_changed" });
+  } else if (news.type === "admin_changed") {
+    for (const d of dashboards) if (d.super_admin) say(d.ws, news);
   } else {
-    for (const d of dashboards) if (d.ward_id === news.ward_id) say(d.ws, news);
+    for (const d of dashboards) if (d.ward_id === news.ward_id || (d.super_admin && (news.what === "people" || news.what === "alerts" || news.what === "help"))) say(d.ws, news);
     if (news.what === "risk") {
       const here = [...phones.keys()];
       if (!here.length) return;
@@ -81,8 +84,8 @@ export async function markDelivered(alert_id: string, person_id: string) {
      where a.id = r.alert_id and r.alert_id = ${alert_id} and r.person_id = ${person_id} and r.delivered_at is null returning a.ward_id`;
   if (changed) await announce({ type: "changed", ward_id: changed.ward_id, what: "alerts" });
 }
-export function addDashboard(ws: WebSocket, ward_id: string) {
-  const d = { ws, ward_id };
+export function addDashboard(ws: WebSocket, ward_id: string | null, super_admin = false) {
+  const d = { ws, ward_id, super_admin };
   dashboards.add(d);
   watch(ws, () => dashboards.delete(d));
 }

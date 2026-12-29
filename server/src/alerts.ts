@@ -4,7 +4,7 @@ import { AppError, notFound } from "./errors.ts";
 import { addJob } from "./jobs.ts";
 import { announce } from "./live.ts";
 import { sendPush, sendSms, startCall } from "./senders.ts";
-import type { Staff } from "./auth.ts";
+import type { WardStaff } from "./auth.ts";
 
 export type Reach = "none" | "without_app" | "everyone";
 export interface NewAlert {
@@ -26,7 +26,7 @@ export async function preview(ward_id: string, areas: string[] | null) {
 }
 
 // Everything is written in one step. Phones that are connected ring the moment it is saved.
-export async function sendAlert(staff: Staff, input: NewAlert): Promise<{ id: string }> {
+export async function sendAlert(staff: WardStaff, input: NewAlert): Promise<{ id: string }> {
   const id = await sql.begin(async (tx) => {
     if (input.area_ids) {
       const [{ n }] = await tx<{ n: number }[]>`select count(*)::int as n from areas where ward_id = ${staff.ward_id} and id = any(${input.area_ids}::uuid[])`;
@@ -73,7 +73,7 @@ async function queue(db: Sql, alert_id: string, channel: Channel, who: "all" | "
 }
 
 // "Remind": everyone who has not seen it yet gets an SMS or a call.
-export async function remind(staff: Staff, alert_id: string, channel: Channel) {
+export async function remind(staff: WardStaff, alert_id: string, channel: Channel) {
   const [alert] = await sql`select 1 from alerts where id = ${alert_id} and ward_id = ${staff.ward_id} and cancelled_at is null and expires_at > now()`;
   if (!alert) throw notFound();
   const people = await queue(sql, alert_id, channel, "unseen");
@@ -83,7 +83,7 @@ export async function remind(staff: Staff, alert_id: string, channel: Channel) {
   return { people };
 }
 
-export async function cancelAlert(staff: Staff, alert_id: string) {
+export async function cancelAlert(staff: WardStaff, alert_id: string) {
   await sql.begin(async (tx) => {
     const done = await tx`update alerts set cancelled_at = now() where id = ${alert_id} and ward_id = ${staff.ward_id} and cancelled_at is null`;
     if (!done.count) throw notFound();

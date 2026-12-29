@@ -31,7 +31,7 @@ export function Help() {
             {list.length ? <ul className="divide-y divide-line">{list.map((h) => <Row key={h.id} h={h} onSend={() => setOpen(h)} onChange={(status) => change.mutate({ id: h.id, status })} />)}</ul>
               : <Empty>{{ new: t("नयाँ माग छैन। एपबाट आएपछि यहाँ देखिन्छ।", "No new requests. They appear here when someone asks in the app."), moving: t("अहिले बाटोमा केही छैन।", "Nothing is on the way."), done: t("अहिलेसम्म केही सकिएको छैन।", "Nothing is finished yet.") }[tab]}</Empty>}
           </Card>
-          {marks.length > 0 && <Card title={t("कहाँ कहाँ?", "Where?")} className="xl:sticky xl:top-5"><Map center={[me.data.ward.lat, me.data.ward.lng]} marks={marks} className="h-96" /></Card>}
+          {marks.length > 0 && me.data.ward && <Card title={t("कहाँ कहाँ?", "Where?")} className="xl:sticky xl:top-5"><Map center={[me.data.ward.lat, me.data.ward.lng]} marks={marks} className="h-96" /></Card>}
         </div>
       )}
       {open && <SendHelp h={open} organisations={data.organisations} onClose={() => setOpen(null)} />}

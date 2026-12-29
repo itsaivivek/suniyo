@@ -8,4 +8,15 @@ await clean`drop schema if exists pgboss cascade`;
 await clean`drop schema public cascade`;
 await clean`create schema public`;
 await clean.end();
-Object.assign(process.env, { DATABASE_URL: url, ADMIN_EMAIL: "a@test.np", ADMIN_PASSWORD: "test-password-1", SAMPLE_DATA: "true", PUBLIC_URL: "http://localhost:4999", SMS_PROVIDER: "", ROLE: "all" });
+Object.assign(process.env, {
+  DATABASE_URL: url,
+  SUPER_ADMIN_EMAIL: "super@test.np",
+  SUPER_ADMIN_PASSWORD: "super-password-1",
+  SAMPLE_WARD_ADMIN_EMAIL: "a@test.np",
+  SAMPLE_WARD_ADMIN_PASSWORD: "test-password-1",
+  MUNICIPALITY_NAME: "Test Municipality",
+  SAMPLE_DATA: "true",
+  PUBLIC_URL: "http://localhost:4999",
+  SMS_PROVIDER: "",
+  ROLE: "all",
+});

@@ -170,6 +170,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> askCode(String phone) => _call('POST', '/register/code', {'phone': phone});
+  Future<String> verifyLink() async => ((await _call('POST', '/verify-link')) as Json)['url'] as String;
   Future<void> join(Json form) async {
     final answer = await _call('POST', '/register', {...form, 'language': language, 'model': model, 'app_version': version}) as Json;
     token = answer['token'] as String;
@@ -258,6 +259,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     'NO_NETWORK' => t('इन्टरनेट वा सर्भरसँग सम्पर्क भएन। फेरि प्रयास गर्नुहोस्।', 'Could not reach the server. Check the internet and try again.'),
     'BAD_ADDRESS' => t('यो ठेगाना मिलेन।', 'This address is not right.'),
     'WRONG_CODE' => t('कोड मिलेन। फेरि हेर्नुहोस्।', 'The code is not right. Look again.'),
+    'PHONE_ALREADY_REGISTERED' => t('यो नम्बर पहिल्यै दर्ता छ। वेबमा पाउनुभएको 6 अंकको लिङ्क कोड हाल्नुहोस्।', 'This number is already registered. Enter the 6-digit link code from your web registration.'),
     'WAIT_A_MINUTE' || 'TOO_MANY' => t('एक मिनेटपछि फेरि गर्नुहोस्।', 'Wait a minute, then try again.'),
     'CHECK_INPUT' => t('नाम र मोबाइल नम्बर फेरि हेर्नुहोस्।', 'Check the name and mobile number.'),
     'ALREADY_CHANGED' => t('यो वडाले बदलिसक्यो।', 'The ward already changed this.'),

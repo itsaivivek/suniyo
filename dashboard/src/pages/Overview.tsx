@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, HandHeart, Smartphone, Users } from "lucide-react";
+import { ArrowRight, HandHeart, Megaphone, ShieldCheck, UserCheck } from "lucide-react";
 import { Link } from "react-router";
 import { api, type Alert, type Station, type WardRisk } from "../api.ts";
 import { Card, Empty, Reach, RISK_LOOK, Tag, useMe, Wait } from "../ui.tsx";
@@ -7,7 +7,12 @@ import { clock, dayClock, LEVEL, RISK, useReason, useWords } from "../words.tsx"
 
 export interface OverviewData {
   ward: WardRisk; stations: Station[]; alerts: Alert[];
-  people: { people: number; members: number; sample: number; with_app: number }; help: { new: number; urgent: number; moving: number; received: number };
+  people: {
+    people: number; members: number; sample: number; with_app: number;
+    verified: number; pending_verification: number; rejected: number;
+    verified_with_app: number; verified_without_app: number; without_app: number;
+  };
+  help: { new: number; urgent: number; moving: number; received: number };
 }
 
 export function RiskCard({ ward }: { ward: WardRisk }) {
@@ -37,19 +42,21 @@ export function Overview() {
   const { people, help } = data;
   const missing = [!me.data.connected.sms && "SMS", !me.data.connected.call && t("फोन कल", "phone calls")].filter(Boolean).join(t(" र ", " and "));
   const numbers = [
-    { to: "/people", icon: Users, n: people.people, text: t("दर्ता भएका घर", "Homes registered"), more: t(`${people.members} जना`, `${people.members} people`) },
-    { to: "/people?app=yes", icon: Smartphone, n: people.with_app, text: t("एप चलाउने", "Use the app"), more: t(`${people.people - people.with_app} लाई SMS वा फोन चाहिन्छ`, `${people.people - people.with_app} need SMS or a call`) },
+    { to: "/people?verification=verified&app=yes", icon: ShieldCheck, n: people.verified_with_app, text: t("प्रमाणित एप प्रयोगकर्ता", "Verified app users"), more: t(`${people.verified} प्रमाणित घरमध्ये (${people.with_app} कुल एप)`, `of ${people.verified} verified (${people.with_app} total app)`) },
+    { to: "/people?verification=pending", icon: UserCheck, n: people.pending_verification, text: t("जाँच बाँकी नागरिकता/NID", "Pending ID checks"), more: t(`${people.people} दर्ता, ${people.members} जना`, `${people.people} homes, ${people.members} people`), warn: people.pending_verification > 0 },
+    { to: "/campaigns", icon: Megaphone, n: people.without_app, text: t("अभियान लक्ष्य (एप छैन)", "No app (campaign)"), more: t(`${people.verified_without_app} प्रमाणित, SMS/फोन आवश्यक`, `${people.verified_without_app} verified need SMS/call`) },
     { to: "/help", icon: HandHeart, n: help.new, text: t("नयाँ मद्दत माग", "New help requests"), more: help.urgent ? t(`${help.urgent} उद्धार वा उपचार`, `${help.urgent} rescue or medical`) : t(`${help.moving} बाटोमा`, `${help.moving} on the way`), hot: help.urgent > 0 },
   ];
   return (
     <div className="space-y-5">
       <h1 className="sr-only">{t("मुख्य", "Overview")}</h1>
       <RiskCard ward={data.ward} />
-      <div className="grid gap-4 sm:grid-cols-3">
-        {numbers.map(({ to, icon: Icon, n, text, more, hot }) => (
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {numbers.map(({ to, icon: Icon, n, text, more, hot, warn }) => (
           <Link key={to} to={to} className="glass rounded-3xl p-5 transition hover:-translate-y-0.5">
-            <span className="flex items-center gap-2 text-soft"><Icon size={18} />{text}</span>
-            <span className={`block text-4xl font-bold tracking-tight tabular-nums ${hot ? "text-danger" : ""}`}>{n}</span><span className={`text-sm ${hot ? "font-semibold text-danger" : "text-soft"}`}>{more}</span>
+            <span className="flex items-center gap-2 text-sm text-soft"><Icon size={18} />{text}</span>
+            <span className={`block text-4xl font-bold tracking-tight tabular-nums ${hot ? "text-danger" : warn ? "text-warning" : ""}`}>{n}</span>
+            <span className={`text-sm ${hot ? "font-semibold text-danger" : "text-soft"}`}>{more}</span>
           </Link>
         ))}
       </div>

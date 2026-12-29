@@ -2,18 +2,38 @@ import { hashPassword } from "./auth.ts";
 import { config } from "./config.ts";
 import { sql } from "./db.ts";
 
-// First start only: a ward, its first login and, if SAMPLE_DATA=true, made-up places and people.
+// First start only: municipality super admin from .env, and if SAMPLE_DATA=true, sample wards and people.
 export async function firstStart() {
-  const [{ n }] = await sql<{ n: number }[]>`select count(*)::int as n from staff`;
-  if (n || !config.admin) return;
-  const password_hash = await hashPassword(config.admin.password);
+  const [{ superCount }] = await sql<{ superCount: number }[]>`select count(*)::int as "superCount" from staff where role = 'super_admin'`;
+  if (!superCount && config.superAdmin) {
+    const [existing] = await sql<{ id: string; role: string }[]>`select id, role from staff where email = ${config.superAdmin.email}`;
+    if (existing) {
+      console.warn(`Super admin email ${config.superAdmin.email} already belongs to a ${existing.role}. Set SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD in .env.`);
+    } else {
+      const password_hash = await hashPassword(config.superAdmin.password);
+      await sql`
+        insert into staff (ward_id, name, email, password_hash, role)
+        values (null, ${`${config.municipality} Super Admin`}, ${config.superAdmin.email}, ${password_hash}, 'super_admin')`;
+      console.log(`Municipality super admin created: ${config.superAdmin.email} (password is SUPER_ADMIN_PASSWORD or ADMIN_PASSWORD in .env)`);
+    }
+  }
+
+  const [{ wardCount }] = await sql<{ wardCount: number }[]>`select count(*)::int as "wardCount" from wards`;
+  if (wardCount || !config.sampleData) return;
+
+  const sampleWardPass = config.sampleWardAdmin ? await hashPassword(config.sampleWardAdmin.password) : null;
   await sql.begin(async (tx) => {
     const [ward] = await tx<{ id: string }[]>`
-      insert into wards (name_ne, name_en, lat, lng) values ('नमुना वडा, कर्णाली किनार', 'Sample Ward, Karnali Riverside', 28.545, 81.1) returning id`;
-    await tx`insert into staff (ward_id, name, email, password_hash, role) values (${ward.id}, 'Ward Admin', ${config.admin!.email}, ${password_hash}, 'admin')`;
+      insert into wards (ward_number, municipality, name_ne, name_en, office_address, phone, lat, lng, status, contact_name, reviewed_at)
+      values (1, ${config.municipality}, 'नमुना वडा १, कर्णाली किनार', 'Sample Ward 1, Karnali Riverside', 'Sample Ward Office, Ward 1', '084-000001', 28.545, 81.1, 'approved', 'Sample Ward Officer', now())
+      returning id`;
+    if (sampleWardPass && config.sampleWardAdmin) {
+      await tx`
+        insert into staff (ward_id, name, email, password_hash, role)
+        values (${ward.id}, 'Sample Ward Admin', ${config.sampleWardAdmin.email}, ${sampleWardPass}, 'admin')`;
+    }
     await tx`insert into contacts (ward_id, name_ne, name_en, phone, sort) values
       (${ward.id}, 'प्रहरी', 'Police', '100', 1), (${ward.id}, 'एम्बुलेन्स', 'Ambulance', '102', 2), (${ward.id}, 'दमकल', 'Fire', '101', 3)`;
-    if (!config.sampleData) return;
 
     const areas = await tx<{ id: string }[]>`
       insert into areas (ward_id, name_ne, name_en, lat, lng, flood_risk) values
@@ -26,15 +46,16 @@ export async function firstStart() {
       await tx`insert into stock (organisation_id, item, qty) values (${o.id}, 'food', ${food}), (${o.id}, 'water', ${water}), (${o.id}, 'shelter', ${shelter}), (${o.id}, 'medicine', ${medicine})`;
     }
     // +977 00... can never be a real number, and "sample" people are never sent an SMS or a call.
-    const people: [string, number, number, string[]][] = [
-      ["Sample Sita", 0, 5, ["child"]], ["Sample Hari", 0, 7, ["child", "elderly"]], ["Sample Gita", 0, 3, ["illness"]],
-      ["Sample Phulmati", 1, 6, ["disability", "elderly", "child"]], ["Sample Bir", 1, 2, ["elderly", "illness"]], ["Sample Rupa", 1, 5, ["pregnant"]],
-      ["Sample Dil", 2, 4, []], ["Sample Januka", 2, 6, ["child", "pregnant"]], ["Sample Gopal", 2, 2, ["elderly"]],
-      ["Sample Sunmaya", 3, 4, ["disability"]], ["Sample Khadga", 3, 3, []], ["Sample Maya", 3, 8, ["child"]],
+    const people: [string, number, number, string[], string][] = [
+      ["Sample Sita", 0, 5, ["child"], "verified"], ["Sample Hari", 0, 7, ["child", "elderly"], "verified"], ["Sample Gita", 0, 3, ["illness"], "unverified"],
+      ["Sample Phulmati", 1, 6, ["disability", "elderly", "child"], "verified"], ["Sample Bir", 1, 2, ["elderly", "illness"], "unverified"], ["Sample Rupa", 1, 5, ["pregnant"], "pending"],
+      ["Sample Dil", 2, 4, [], "unverified"], ["Sample Januka", 2, 6, ["child", "pregnant"], "verified"], ["Sample Gopal", 2, 2, ["elderly"], "unverified"],
+      ["Sample Sunmaya", 3, 4, ["disability"], "verified"], ["Sample Khadga", 3, 3, [], "unverified"], ["Sample Maya", 3, 8, ["child"], "unverified"],
     ];
-    for (const [i, [name, area, members, special]] of people.entries()) {
-      await tx`insert into people (ward_id, area_id, name, phone, members, special, sample) values (${ward.id}, ${areas[area].id}, ${name}, ${`+97700000000${String(i + 1).padStart(2, "0")}`}, ${members}, ${special}, true)`;
+    for (const [i, [name, area, members, special, verification_status]] of people.entries()) {
+      await tx`
+        insert into people (ward_id, area_id, name, phone, members, special, sample, verification_status, source, id_type)
+        values (${ward.id}, ${areas[area].id}, ${name}, ${`+97700000000${String(i + 1).padStart(2, "0")}`}, ${members}, ${special}, true, ${verification_status}, 'ward_office', ${verification_status === "unverified" ? null : "citizenship"})`;
     }
   });
-  console.log(`First login created: ${config.admin.email} (password is ADMIN_PASSWORD in .env)`);
 }

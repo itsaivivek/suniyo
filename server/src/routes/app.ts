@@ -14,7 +14,10 @@ const special = z.array(z.enum(["child", "elderly", "pregnant", "disability", "i
 const Profile = z.object({
   name: z.string().trim().min(2).max(80), ward_id: id, area_id: id, members: z.number().int().min(1).max(50), special, language: z.enum(["ne", "en"]),
 });
-const Register = Profile.extend({ phone, code: z.string().max(6).optional(), model: z.string().max(80).optional(), app_version: z.string().max(20).optional() });
+const Register = Profile.extend({
+  phone, code: z.string().max(6).optional(), link_code: z.string().max(6).optional(),
+  model: z.string().max(80).optional(), app_version: z.string().max(20).optional(),
+});
 const Help = z.object({
   id, kind: z.enum(["rescue", "medical", "food", "water", "shelter", "medicine"]), people_count: z.number().int().min(1).max(200),
   note: z.string().trim().max(500).default(""), lat: z.number().min(-90).max(90).nullish(), lng: z.number().min(-180).max(180).nullish(), alert_id: id.nullish(),
@@ -36,9 +39,9 @@ export async function appRoutes(app: FastifyInstance) {
     verify_phone: connected.sms,
     firebase: config.firebase?.client ?? null,
     wards: await sql`
-      select w.id, w.name_ne, w.name_en, w.lat, w.lng,
+      select w.id, w.ward_number, w.municipality, w.name_ne, w.name_en, w.lat, w.lng,
              coalesce((select json_agg(json_build_object('id', a.id, 'name_ne', a.name_ne, 'name_en', a.name_en) order by a.name_en) from areas a where a.ward_id = w.id), '[]') as areas
-        from wards w where exists (select 1 from areas a where a.ward_id = w.id) order by w.name_en`,
+        from wards w where w.status = 'approved' and exists (select 1 from areas a where a.ward_id = w.id) order by w.municipality, w.ward_number nulls last, w.name_en`,
   }));
 
   app.post("/register/code", { config: { rateLimit: { max: 60, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req) => {
@@ -56,6 +59,8 @@ export async function appRoutes(app: FastifyInstance) {
 
   app.post("/register", { config: { rateLimit: { max: 200, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req, reply) => {
     const b = Register.parse(req.body);
+    const [approvedWard] = await sql`select 1 from wards where id = ${b.ward_id} and status = 'approved'`;
+    if (!approvedWard) throw notFound();
     await checkArea(b.ward_id, b.area_id);
     if (connected.sms) {
       const [row] = await sql<{ right: boolean }[]>`
@@ -66,12 +71,36 @@ export async function appRoutes(app: FastifyInstance) {
     }
     const token = newToken();
     const person_id = await sql.begin(async (tx) => {
-      const [person] = await tx<{ id: string }[]>`
-        insert into people (ward_id, area_id, name, phone, phone_verified, members, special, language)
-        values (${b.ward_id}, ${b.area_id}, ${b.name}, ${b.phone}, ${connected.sms}, ${b.members}, ${b.special}, ${b.language})
-        on conflict (phone) do update set ward_id = excluded.ward_id, area_id = excluded.area_id, name = excluded.name, sample = false,
-          phone_verified = excluded.phone_verified, members = excluded.members, special = excluded.special, language = excluded.language
-        returning id`;
+      const [existing] = await tx<{ id: string; ward_id: string; verification_status: string; link_code_hash: Buffer | null; source: string }[]>`
+        select id, ward_id, verification_status, link_code_hash, source from people where phone = ${b.phone} for update`;
+      let matchedLink = false;
+      if (existing && !connected.sms && (existing.verification_status === "verified" || existing.verification_status === "pending")) {
+        // Claiming an ID-verified or pending web registration without SMS requires the one-time link code.
+        if (b.link_code && existing.link_code_hash && sha(b.phone + b.link_code.trim()).equals(existing.link_code_hash)) {
+          matchedLink = true;
+        } else {
+          throw new AppError(409, "PHONE_ALREADY_REGISTERED");
+        }
+      }
+      const verifiedByProof = connected.sms || matchedLink;
+      const switched = existing ? existing.ward_id !== b.ward_id : false;
+      const [person] = existing
+        ? await tx<{ id: string }[]>`
+          update people
+             set ward_id = ${b.ward_id}, area_id = ${b.area_id}, name = ${b.name}, sample = false,
+                 phone_verified = ${verifiedByProof}, members = ${b.members}, special = ${b.special}, language = ${b.language}
+                 ${matchedLink ? sql`, link_code_hash = null` : sql``}
+                 ${switched ? sql`, verification_status = 'unverified', verified_by = null, verified_at = null, verification_note = null, id_type = null, id_number = null` : sql``}
+           where id = ${existing.id}
+           returning id`
+        : await tx<{ id: string }[]>`
+          insert into people (ward_id, area_id, name, phone, phone_verified, members, special, language, source)
+          values (${b.ward_id}, ${b.area_id}, ${b.name}, ${b.phone}, ${connected.sms}, ${b.members}, ${b.special}, ${b.language}, 'app')
+          returning id`;
+      if (switched && existing) {
+        await tx`delete from identity_documents where person_id = ${existing.id}`;
+        await announce({ type: "changed", ward_id: existing.ward_id, what: "people" }, tx);
+      }
       await tx`delete from devices where person_id = ${person.id}`; // one phone number, one phone
       await tx`insert into devices (person_id, token_hash, model, app_version) values (${person.id}, ${sha(token)}, ${b.model ?? null}, ${b.app_version ?? null})`;
       // Someone who joins during an alert must hear it too.
@@ -89,9 +118,12 @@ export async function appRoutes(app: FastifyInstance) {
   // Everything the first screen shows, in one answer.
   app.get("/home", async (req) => {
     const d = await deviceOf(req);
-    const [me] = await sql`select p.id, p.name, p.phone, p.members, p.special, p.language, p.ward_id, p.area_id, a.name_ne as area_ne, a.name_en as area_en
-      from people p left join areas a on a.id = p.area_id where p.id = ${d.person_id}`;
-    const [ward] = await sql`select id, name_ne, name_en, phone, lat, lng, risk_level, risk, risk_at, forecast, forecast_at from wards where id = ${d.ward_id}`;
+    const [me] = await sql`
+      select p.id, p.name, p.phone, p.members, p.special, p.language, p.ward_id, p.area_id,
+             p.verification_status, p.id_type, p.verified_at, p.verification_note,
+             a.name_ne as area_ne, a.name_en as area_en
+        from people p left join areas a on a.id = p.area_id where p.id = ${d.person_id}`;
+    const [ward] = await sql`select id, ward_number, name_ne, name_en, phone, lat, lng, risk_level, risk, risk_at, forecast, forecast_at from wards where id = ${d.ward_id}`;
     const rivers = await sql`
       select s.id, s.name, s.value, s.warning_level, s.danger_level, s.measured_at,
              s.measured_at < now() - interval '3 hours' as old,
@@ -111,9 +143,23 @@ export async function appRoutes(app: FastifyInstance) {
   app.patch("/me", async (req) => {
     const d = await deviceOf(req);
     const b = Profile.parse(req.body);
+    const [approvedWard] = await sql`select 1 from wards where id = ${b.ward_id} and status = 'approved'`;
+    if (!approvedWard) throw notFound();
     await checkArea(b.ward_id, b.area_id);
-    await sql`update people set name = ${b.name}, ward_id = ${b.ward_id}, area_id = ${b.area_id}, members = ${b.members}, special = ${b.special}, language = ${b.language} where id = ${d.person_id}`;
-    await announce({ type: "changed", ward_id: b.ward_id, what: "people" });
+    const switched = b.ward_id !== d.ward_id;
+    await sql.begin(async (tx) => {
+      await tx`
+        update people
+           set name = ${b.name}, ward_id = ${b.ward_id}, area_id = ${b.area_id}, members = ${b.members},
+               special = ${b.special}, language = ${b.language}
+               ${switched ? sql`, verification_status = 'unverified', verified_by = null, verified_at = null, verification_note = null, id_type = null, id_number = null` : sql``}
+         where id = ${d.person_id}`;
+      if (switched) {
+        await tx`delete from identity_documents where person_id = ${d.person_id}`;
+        await announce({ type: "changed", ward_id: d.ward_id, what: "people" }, tx);
+      }
+      await announce({ type: "changed", ward_id: b.ward_id, what: "people" }, tx);
+    });
     return { ok: true };
   });
   app.delete("/me", async (req) => { // removes the person and everything about them
@@ -127,6 +173,15 @@ export async function appRoutes(app: FastifyInstance) {
     const { token } = z.object({ token: z.string().min(20).max(4096) }).parse(req.body);
     await sql`update devices set push_token = ${token} where id = ${d.id}`;
     return { ok: true };
+  });
+  app.post("/verify-link", { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req) => {
+    const d = await deviceOf(req);
+    const token = newToken();
+    const [{ expires_at }] = await sql<{ expires_at: Date }[]>`
+      insert into verify_links (token_hash, person_id, expires_at)
+      values (${sha(token)}, ${d.person_id}, now() + interval '15 minutes')
+      returning expires_at`;
+    return { url: `${config.publicUrl}/verify-id?token=${encodeURIComponent(token)}`, expires_at };
   });
 
   app.post<{ Params: { id: string } }>("/alerts/:id/got", async (req) => {
