@@ -23,6 +23,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String language = 'ne', model = '', version = '';
   Json? home;
   Json? config; // wards to choose from, and whether a code is sent by SMS
+  int build = 0, _later = 0; // the installed version code, and the one "Later" was pressed for
+  Json? _latest;
   bool ready = false, online = false, offline = false;
   Map<String, bool> permissions = const {'notifications': true, 'battery': true, 'lock_screen': true};
   List<Json> waitingHelp = [];
@@ -49,6 +51,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     language = saved['language'] as String;
     model = saved['model'] as String;
     version = saved['version'] as String;
+    build = saved['build'] as int;
+    _later = saved['update_later'] as int;
     online = saved['online'] as bool;
     if (saved['home'] case final String text) home = jsonDecode(text) as Json;
     if (saved['waiting_help'] case final String text) waitingHelp = (jsonDecode(text) as List).cast<Json>();
@@ -141,6 +145,23 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       notifyListeners();
     }
     if (_again) { _again = false; await refresh(); }
+    if (!offline) unawaited(askUpdate());
+  }
+
+  // ---------- a newer app ----------
+  Json? get update => (_latest?['code'] as int? ?? 0) > build ? _latest : null;
+  bool get showUpdate => update != null && update!['code'] != _later && !offline && activeAlerts.isEmpty;
+
+  Future<void> askUpdate() async {
+    final text = await Native.update();
+    _latest = text == null ? null : jsonDecode(text) as Json;
+    notifyListeners();
+  }
+
+  Future<void> updateLater() async {
+    _later = update!['code'] as int;
+    notifyListeners();
+    await Native.updateLater(_later);
   }
 
   Future<void> loadConfig() async {

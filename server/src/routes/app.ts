@@ -7,6 +7,7 @@ import { addressOf, AppError, notFound } from "../errors.ts";
 import { addPhone, alertColumns, announce, markDelivered } from "../live.ts";
 import { normalPhone } from "../phone.ts";
 import { connected, sendSms } from "../senders.ts";
+import { latestVersion } from "../version.ts";
 
 const id = z.uuid();
 const phone = z.string().max(20).transform((v, ctx) => normalPhone(v) ?? (ctx.addIssue({ code: "custom", message: "phone" }), z.NEVER));
@@ -40,6 +41,9 @@ export async function appRoutes(app: FastifyInstance) {
              coalesce((select json_agg(json_build_object('id', a.id, 'name_ne', a.name_ne, 'name_en', a.name_en) order by a.name_en) from areas a where a.ward_id = w.id), '[]') as areas
         from wards w where exists (select 1 from areas a where a.ward_id = w.id) order by w.name_en`,
   }));
+
+  // The app compares this with itself and shows a notice. null: nothing to offer. The file itself is at /get/suniyo.apk.
+  app.get("/version", async () => ({ latest: await latestVersion() }));
 
   app.post("/register/code", { config: { rateLimit: { max: 60, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req) => {
     if (!connected.sms) throw new AppError(409, "SMS_NOT_CONNECTED");

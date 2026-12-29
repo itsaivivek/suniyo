@@ -39,6 +39,7 @@ object AlertCenter {
         fun channel(id: String, name: String, importance: Int, more: NotificationChannel.() -> Unit = {}) =
             NotificationChannel(id, name, importance).apply(more).also { c.getSystemService(NotificationManager::class.java).createNotificationChannel(it) }
         channel("link", "जडान (Connection)", NotificationManager.IMPORTANCE_MIN) { setShowBadge(false) }
+        channel("update", "एपको नयाँ संस्करण (App update)", NotificationManager.IMPORTANCE_LOW) { setShowBadge(false) }
         channel("info", "जानकारी (Information)", NotificationManager.IMPORTANCE_LOW)
         channel("watch", "तयार रहनुहोस् (Get ready)", NotificationManager.IMPORTANCE_DEFAULT)
         channel("warning", "चेतावनी (Warning)", NotificationManager.IMPORTANCE_HIGH) {

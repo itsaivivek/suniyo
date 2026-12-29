@@ -4,6 +4,7 @@ import 'glass.dart';
 import 'join.dart';
 import 'native.dart';
 import 'state.dart';
+import 'update.dart';
 
 class InfoTab extends LiveTab {
   const InfoTab({super.key});
@@ -25,6 +26,7 @@ class InfoTab extends LiveTab {
       ])),
       Heading(app.t('यो एप', 'This app')),
       Glass(padding: pad, child: Column(children: [
+        if (app.update case final u?) row(Icons.system_update_rounded, app.t('नयाँ संस्करण ${u['version']}', 'New version ${u['version']}'), more: app.t('अपडेट गर्न थिच्नुहोस्', 'Press to update'), onTap: () => downloadUpdate(context)),
         row(Icons.campaign_outlined, app.t('साइरन कस्तो सुनिन्छ?', 'How does the siren sound?'), more: app.t('5 सेकेन्ड बज्छ', 'Plays for 5 seconds'), onTap: Native.test),
         row(Icons.person_outline_rounded, app.t('मेरो विवरण', 'My details'), more: '${me['name']}, ${me['phone']}', onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const _EditProfile()))),
         row(Icons.translate_rounded, app.language == 'ne' ? 'English' : 'नेपाली', onTap: () => app.setLanguage(app.language == 'ne' ? 'en' : 'ne')),
