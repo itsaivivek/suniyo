@@ -30,7 +30,7 @@ export interface Reached {
   delivered_at: string | null; seen_at: string | null; reply: "safe" | "need_help" | null; reply_at: string | null; messages: { sms?: string; call?: string } | null;
 }
 export interface HelpRequest {
-  id: string; kind: Kind; people_count: number; note: string; lat: number | null; lng: number | null; status: HelpStatus; qty: number | null; handled_by: string | null;
+  id: string; kind: Kind; people_count: number; note: string; lat: number | null; lng: number | null; accuracy: number | null; place_at: string | null; status: HelpStatus; qty: number | null; handled_by: string | null;
   not_received: number; created_at: string; updated_at: string; organisation: string | null; name: string; phone: string; special: Special[]; members: number; area_ne: string | null; area_en: string | null;
 }
 export interface Organisation { id: string; name: string; stock: Partial<Record<Kind, number>> }

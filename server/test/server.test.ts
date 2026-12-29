@@ -171,6 +171,39 @@ test("help: sent twice counts once, stock, repeat check, and only the family clo
   assert.equal(await stock(ngo), 60); // cancelled: back in stock
 });
 
+test("help: the place where the family is reaches the ward, also when it is found after asking", async () => {
+  const p = await join("Naya Basti"), other = await join("Naya Basti");
+  const request = { id: randomUUID(), kind: "rescue", people_count: 2 };
+  const seen = async () => (await ward("GET", "/help")).body.requests.find((h: any) => h.id === request.id);
+  const place = (h: any) => [h.lat, h.lng, h.accuracy];
+  const send = (token: string, more: object) => phone(token, "POST", "/help", { ...request, ...more });
+  await send(p.token, {}); // asked before the phone knew where it is
+  assert.deepEqual([...place(await seen()), (await seen()).place_at], [null, null, null, null]);
+
+  await send(p.token, { lat: 28.5, lng: 81.1, accuracy: 12.5, place_age: 60 });
+  const first = await seen();
+  assert.deepEqual(place(first), [28.5, 81.1, 12.5]);
+  assert.ok(Math.abs(Date.now() - 60_000 - Date.parse(first.place_at)) < 5000);
+  assert.equal(first.area_en, "Naya Basti"); // the registered tole stays beside it
+
+  await send(p.token, { lat: 28.9, lng: 81.9, accuracy: 5, place_age: 600 }); // older: ignored
+  await send(p.token, {}); // sent again without a place: nothing is lost
+  await send(other.token, { lat: 1, lng: 1, accuracy: 1, place_age: 0 }); // somebody else
+  assert.equal((await send(p.token, { lat: 95, lng: 81 })).status, 400);
+  assert.deepEqual(place(await seen()), [28.5, 81.1, 12.5]);
+
+  await send(p.token, { lat: 28.6, lng: 81.2, accuracy: 8, place_age: 0 }); // moved
+  assert.deepEqual(place(await seen()), [28.6, 81.2, 8]);
+  await phone(p.token, "POST", `/help/${request.id}/cancel`);
+  await send(p.token, { lat: 28.7, lng: 81.3, accuracy: 8, place_age: 0 }); // finished: the place is not followed any more
+  assert.deepEqual(place(await seen()), [28.6, 81.2, 8]);
+
+  const old = { id: randomUUID(), kind: "food", people_count: 1, lat: 28.5, lng: 81.1 }; // app 1.1.0
+  assert.equal((await phone(p.token, "POST", "/help", old)).status, 201);
+  const h = (await ward("GET", "/help")).body.requests.find((x: any) => x.id === old.id);
+  assert.deepEqual([h.lat, h.accuracy, h.place_at], [28.5, null, null]);
+});
+
 test("typing someone else's number shows nothing about them", async () => {
   const p = await join("Naya Basti");
   await phone(p.token, "POST", "/help", { id: randomUUID(), kind: "medical", people_count: 1, note: "private" });
