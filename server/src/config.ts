@@ -1,0 +1,58 @@
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+const blank = (v: unknown) => (v === "" ? undefined : v);
+const text = z.preprocess(blank, z.string().optional());
+
+const env = z.object({
+  DATABASE_URL: z.string(),
+  PORT: z.coerce.number().default(4000),
+  PUBLIC_URL: z.preprocess((v) => blank(v) ?? process.env.RENDER_EXTERNAL_URL, z.url().default("http://localhost:4000")).transform((u) => u.replace(/\/+$/, "")),
+  ADMIN_EMAIL: text,
+  ADMIN_PASSWORD: text,
+  SAMPLE_DATA: z.preprocess((v) => v === "true", z.boolean()),
+  ROLE: z.preprocess(blank, z.enum(["all", "web", "worker"]).default("all")),
+  SMS_PROVIDER: z.preprocess(blank, z.enum(["sparrow", "twilio"]).optional()),
+  SPARROW_TOKEN: text, SPARROW_FROM: text,
+  TWILIO_ACCOUNT_SID: text, TWILIO_AUTH_TOKEN: text, TWILIO_FROM: text,
+  FIREBASE_SERVICE_ACCOUNT: text, FIREBASE_API_KEY: text, FIREBASE_APP_ID: text, FIREBASE_SENDER_ID: text,
+  APK_PATH: text, APK_URL: text,
+}).parse(process.env);
+
+const twilio = env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM
+  ? { sid: env.TWILIO_ACCOUNT_SID, token: env.TWILIO_AUTH_TOKEN, from: env.TWILIO_FROM } : null;
+const sparrow = env.SPARROW_TOKEN && env.SPARROW_FROM ? { token: env.SPARROW_TOKEN, from: env.SPARROW_FROM } : null;
+
+export interface ServiceAccount { project_id: string; client_email: string; private_key: string }
+function firebase() {
+  const raw = env.FIREBASE_SERVICE_ACCOUNT;
+  if (!raw || !env.FIREBASE_API_KEY || !env.FIREBASE_APP_ID || !env.FIREBASE_SENDER_ID) return null;
+  const account = JSON.parse(raw.startsWith("{") ? raw : readFileSync(raw, "utf8")) as ServiceAccount;
+  return {
+    account,
+    // These four are public: the app needs them to ask Firebase for its push address.
+    client: { project_id: account.project_id, api_key: env.FIREBASE_API_KEY, app_id: env.FIREBASE_APP_ID, sender_id: env.FIREBASE_SENDER_ID },
+  };
+}
+
+export const config = {
+  databaseUrl: env.DATABASE_URL,
+  port: env.PORT,
+  publicUrl: env.PUBLIC_URL,
+  admin: env.ADMIN_EMAIL && env.ADMIN_PASSWORD ? { email: env.ADMIN_EMAIL.toLowerCase(), password: env.ADMIN_PASSWORD } : null,
+  sampleData: env.SAMPLE_DATA,
+  web: env.ROLE !== "worker",
+  worker: env.ROLE !== "web",
+  sms: env.SMS_PROVIDER === "sparrow" && sparrow ? ({ kind: "sparrow", ...sparrow } as const)
+    : env.SMS_PROVIDER === "twilio" && twilio ? ({ kind: "twilio", ...twilio } as const) : null,
+  // A call needs a public address, because Twilio asks this server what to say.
+  call: twilio && env.PUBLIC_URL.startsWith("https://") ? twilio : null,
+  firebase: firebase(),
+  // When the app file is not on this server. On Render: the newest GitHub Release of the same repository.
+  apkUrl: env.APK_URL ?? (process.env.RENDER_GIT_REPO_SLUG ? `https://github.com/${process.env.RENDER_GIT_REPO_SLUG}/releases/latest/download/suniyo.apk` : null),
+  // Render and Cloudflare tunnels put the visitor's address in CF-Connecting-IP. Anywhere else a visitor could write that header themselves.
+  cloudflare: !!process.env.RENDER || env.PUBLIC_URL.endsWith(".trycloudflare.com"),
+  // Looked up each time, so a new build of the app is offered without a restart.
+  get apkPath() { return [env.APK_PATH, fileURLToPath(new URL("../../data/suniyo.apk", import.meta.url))].find((p) => p && existsSync(p)) ?? null; },
+};

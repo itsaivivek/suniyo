@@ -1,0 +1,283 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/widgets.dart';
+import 'package:http/http.dart' as http;
+
+import 'native.dart';
+
+typedef Json = Map<String, dynamic>;
+
+/// Set when the APK is built: --dart-define=SERVER=https://...
+const builtInServer = String.fromEnvironment('SERVER');
+
+class Problem implements Exception {
+  const Problem(this.code);
+  final String code;
+}
+
+/// Everything the screens show. One object, because every screen shows parts of the same answer.
+class AppState extends ChangeNotifier with WidgetsBindingObserver {
+  String? server, token;
+  String language = 'ne', model = '', version = '';
+  Json? home;
+  Json? config; // wards to choose from, and whether a code is sent by SMS
+  bool ready = false, online = false, offline = false;
+  Map<String, bool> permissions = const {'notifications': true, 'battery': true, 'lock_screen': true};
+  List<Json> waitingHelp = [];
+  final openAlert = ValueNotifier<String?>(null);
+  final askConnect = ValueNotifier<String?>(null);
+  Timer? _timer;
+
+  String t(String ne, String en) => language == 'ne' ? ne : en;
+  String name(dynamic x, [String key = 'name']) {
+    final ne = '${x['${key}_ne'] ?? ''}', en = '${x['${key}_en'] ?? ''}';
+    return language == 'ne' || en.isEmpty ? ne : en;
+  }
+
+  Future<void> init() async {
+    WidgetsBinding.instance.addObserver(this);
+    final saved = await Native.load();
+    server = saved['server'] as String?;
+    // An update of the app can carry a new address of the same ward. It is signed with the ward's key, so take it over.
+    if (builtInServer.isNotEmpty && builtInServer != saved['built_in']) {
+      server = builtInServer;
+      await Native.save({'server': builtInServer, 'built_in': builtInServer});
+    }
+    token = saved['token'] as String?;
+    language = saved['language'] as String;
+    model = saved['model'] as String;
+    version = saved['version'] as String;
+    online = saved['online'] as bool;
+    if (saved['home'] case final String text) home = jsonDecode(text) as Json;
+    if (saved['waiting_help'] case final String text) waitingHelp = (jsonDecode(text) as List).cast<Json>();
+    permissions = await Native.permissions();
+    ready = true;
+    notifyListeners();
+    Native.events.listen(_onEvent);
+    if (token != null) {
+      await Native.start();
+      unawaited(refresh());
+    }
+    _timer = Timer.periodic(const Duration(seconds: 60), (_) => refresh());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) async {
+    if (state != AppLifecycleState.resumed || !ready) return;
+    permissions = await Native.permissions();
+    notifyListeners();
+    if (token != null) await Native.start();
+    unawaited(refresh());
+  }
+
+  void _onEvent(Json e) {
+    switch (e['type']) {
+      case 'online':
+        online = e['online'] as bool;
+        notifyListeners();
+        if (online) refresh();
+      case 'open':
+        openAlert.value = e['id'] as String;
+        refresh();
+      case 'alert':
+        // While the app is on the screen Android only shows a small notification, so open the danger alert here.
+        if (e['level'] == 'danger' && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) openAlert.value = e['id'] as String;
+        refresh();
+      case 'connect':
+        askConnect.value = e['server'] as String;
+      case 'signed_out':
+        token = null;
+        home = null;
+        notifyListeners();
+      default: // a cancelled alert, an answer, a changed help request or risk
+        refresh();
+    }
+  }
+
+  // ---------- talking to the ward's server ----------
+  Future<dynamic> _call(String method, String path, [Json? body]) async {
+    final request = http.Request(method, Uri.parse('$server/api/app$path'));
+    if (token != null) request.headers['Authorization'] = 'Bearer $token';
+    if (body != null) {
+      request.headers['Content-Type'] = 'application/json';
+      request.body = jsonEncode(body);
+    }
+    final http.Response answer;
+    try {
+      answer = await http.Response.fromStream(await request.send().timeout(const Duration(seconds: 15)));
+    } on Exception {
+      throw const Problem('NO_NETWORK');
+    }
+    dynamic data;
+    try {
+      data = jsonDecode(utf8.decode(answer.bodyBytes));
+    } on FormatException {
+      throw const Problem('NO_NETWORK'); // a login page of a Wi-Fi, or a proxy in between
+    }
+    if (answer.statusCode >= 400) throw Problem(data is Map ? '${data['code']}' : 'SERVER_ERROR');
+    return data;
+  }
+
+  bool _refreshing = false, _again = false;
+  Future<void> refresh() async {
+    if (token == null) return;
+    if (_refreshing) { _again = true; return; } // something changed meanwhile: ask once more afterwards
+    _refreshing = true;
+    try {
+      await _sendWaitingHelp();
+      home = await _call('GET', '/home') as Json;
+      offline = false;
+      await Native.save({'home': jsonEncode(home)});
+    } on Problem catch (p) {
+      offline = p.code == 'NO_NETWORK' || p.code == 'SERVER_ERROR';
+      if (p.code == 'REGISTER') {
+        await Native.signOut();
+        token = null;
+      }
+    } finally {
+      _refreshing = false;
+      notifyListeners();
+    }
+    if (_again) { _again = false; await refresh(); }
+  }
+
+  Future<void> loadConfig() async {
+    config = await _call('GET', '/config') as Json;
+    notifyListeners();
+  }
+
+  /// [address] was typed or came from the download page. Checked before it is kept.
+  Future<void> connect(String address) async {
+    var a = address.trim().replaceAll(RegExp(r'/+$'), '');
+    if (!a.contains('://')) a = 'https://$a';
+    final uri = Uri.tryParse(a);
+    if (uri == null || uri.host.isEmpty) throw const Problem('BAD_ADDRESS');
+    final before = (server, config);
+    if (token != null) await signOut(); // the key of one server is never shown to another
+    server = a;
+    try {
+      await loadConfig();
+    } on Problem {
+      server = before.$1;
+      config = before.$2;
+      notifyListeners();
+      rethrow;
+    }
+    await Native.save({'server': a});
+    notifyListeners();
+  }
+
+  Future<void> askCode(String phone) => _call('POST', '/register/code', {'phone': phone});
+  Future<void> join(Json form) async {
+    final answer = await _call('POST', '/register', {...form, 'language': language, 'model': model, 'app_version': version}) as Json;
+    token = answer['token'] as String;
+    await Native.save({'server': server!, 'token': token!, 'language': language});
+    await Native.start();
+    final firebase = config?['firebase'];
+    if (firebase != null) unawaited(Native.firebase(jsonEncode(firebase)));
+    await refresh();
+  }
+
+  Future<void> saveProfile(Json form) async {
+    await _call('PATCH', '/me', {...form, 'language': language});
+    await refresh();
+  }
+
+  Future<void> setLanguage(String l) async {
+    language = l;
+    notifyListeners();
+    await Native.save({'language': l});
+  }
+
+  Future<void> signOut() async {
+    await Native.signOut();
+    token = null;
+    notifyListeners();
+  }
+
+  Future<void> deleteMe() async {
+    await _call('DELETE', '/me');
+    home = null;
+    await signOut();
+  }
+
+  // ---------- alerts ----------
+  Json? alert(String id) => (home?['alerts'] as List?)?.cast<Json>().where((a) => a['id'] == id).firstOrNull;
+  bool isActive(Json a) => a['cancelled_at'] == null && DateTime.parse(a['expires_at'] as String).isAfter(DateTime.now());
+  List<Json> get activeAlerts => [...?(home?['alerts'] as List?)?.cast<Json>().where((a) => isActive(a) && a['level'] != 'info')];
+
+  /// Shown as answered at once. The Android side keeps it until the ward has it.
+  Future<bool> reply(String id, String reply) async {
+    alert(id)?['reply'] = reply;
+    notifyListeners();
+    final sent = await Native.reply(id, reply);
+    unawaited(refresh());
+    return sent;
+  }
+
+  // ---------- help ----------
+  List<Json> get help => [...waitingHelp, ...?(home?['help'] as List?)?.cast<Json>()];
+
+  /// Saved on the phone first, then sent. The id is made once, so sending again never counts twice.
+  Future<bool> askHelp({required String kind, required int people, required String note, Map<String, double>? place}) async {
+    waitingHelp = [
+      {'id': _uuid(), 'kind': kind, 'people_count': people, 'note': note, 'lat': place?['lat'], 'lng': place?['lng'], 'alert_id': activeAlerts.firstOrNull?['id'], 'status': 'waiting', 'created_at': DateTime.now().toUtc().toIso8601String()},
+      ...waitingHelp,
+    ];
+    await _keepWaiting();
+    await refresh();
+    return waitingHelp.isEmpty;
+  }
+
+  Future<void> _sendWaitingHelp() async {
+    for (final h in [...waitingHelp.reversed]) {
+      try {
+        await _call('POST', '/help', {for (final k in ['id', 'kind', 'people_count', 'note', 'lat', 'lng', 'alert_id']) k: h[k]});
+      } on Problem catch (p) {
+        if (p.code != 'CHECK_INPUT') rethrow; // keep it for later
+      }
+      waitingHelp = waitingHelp.where((x) => x['id'] != h['id']).toList();
+      await _keepWaiting();
+    }
+  }
+
+  Future<void> _keepWaiting() => Native.save({'waiting_help': jsonEncode(waitingHelp)});
+  Future<void> helpAnswer(String id, bool received) async {
+    await _call('POST', '/help/$id/received', {'received': received});
+    await refresh();
+  }
+
+  Future<void> cancelHelp(String id) async {
+    await _call('POST', '/help/$id/cancel');
+    await refresh();
+  }
+
+  String problem(Object e) => switch (e is Problem ? e.code : '') {
+    'NO_NETWORK' => t('इन्टरनेट वा सर्भरसँग सम्पर्क भएन। फेरि प्रयास गर्नुहोस्।', 'Could not reach the server. Check the internet and try again.'),
+    'BAD_ADDRESS' => t('यो ठेगाना मिलेन।', 'This address is not right.'),
+    'WRONG_CODE' => t('कोड मिलेन। फेरि हेर्नुहोस्।', 'The code is not right. Look again.'),
+    'WAIT_A_MINUTE' || 'TOO_MANY' => t('एक मिनेटपछि फेरि गर्नुहोस्।', 'Wait a minute, then try again.'),
+    'CHECK_INPUT' => t('नाम र मोबाइल नम्बर फेरि हेर्नुहोस्।', 'Check the name and mobile number.'),
+    'ALREADY_CHANGED' => t('यो वडाले बदलिसक्यो।', 'The ward already changed this.'),
+    _ => t('भएन। फेरि प्रयास गर्नुहोस्।', 'That did not work. Try again.'),
+  };
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
+String _uuid() {
+  final r = Random.secure();
+  final b = List.generate(16, (_) => r.nextInt(256));
+  b[6] = b[6] & 0x0f | 0x40;
+  b[8] = b[8] & 0x3f | 0x80;
+  final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+}
+
+final app = AppState();

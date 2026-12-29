@@ -1,0 +1,56 @@
+# secrets: passwords, tokens, keys. Never commit these.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+key.properties
+google-services.json
+*service-account*.json
+credentials*.json
+.npmrc
+
+# local data
+/data/
+*.dump
+*.backup
+*.sqlite
+
+# project documents, kept on this computer only
+/docs/
+/README.md
+/GUIDE.md
+AGENTS.md
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.cursor/
+.cursorrules
+.windsurf/
+.mcp.json
+.vscode/
+.idea/
+
+# built files
+node_modules/
+dist/
+build/
+.dart_tool/
+.flutter-plugins*
+.gradle/
+local.properties
+*.apk
+*.aab
+*.iml
+*.tsbuildinfo
+coverage/
+test-results/
+
+# misc
+.DS_Store
+*.log
+*.zip

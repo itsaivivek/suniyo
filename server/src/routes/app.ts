@@ -1,0 +1,198 @@
+import type { FastifyInstance } from "fastify";
+import { z } from "zod";
+import { deviceOf, newCode, newToken, sha, type Device } from "../auth.ts";
+import { config } from "../config.ts";
+import { sql } from "../db.ts";
+import { addressOf, AppError, notFound } from "../errors.ts";
+import { addPhone, alertColumns, announce, markDelivered } from "../live.ts";
+import { normalPhone } from "../phone.ts";
+import { connected, sendSms } from "../senders.ts";
+
+const id = z.uuid();
+const phone = z.string().max(20).transform((v, ctx) => normalPhone(v) ?? (ctx.addIssue({ code: "custom", message: "phone" }), z.NEVER));
+const special = z.array(z.enum(["child", "elderly", "pregnant", "disability", "illness"])).max(5);
+const Profile = z.object({
+  name: z.string().trim().min(2).max(80), ward_id: id, area_id: id, members: z.number().int().min(1).max(50), special, language: z.enum(["ne", "en"]),
+});
+const Register = Profile.extend({ phone, code: z.string().max(6).optional(), model: z.string().max(80).optional(), app_version: z.string().max(20).optional() });
+const Help = z.object({
+  id, kind: z.enum(["rescue", "medical", "food", "water", "shelter", "medicine"]), people_count: z.number().int().min(1).max(200),
+  note: z.string().trim().max(500).default(""), lat: z.number().min(-90).max(90).nullish(), lng: z.number().min(-180).max(180).nullish(), alert_id: id.nullish(),
+});
+const helpColumns = sql`h.id, h.kind, h.people_count, h.note, h.status, h.handled_by, h.qty, h.not_received, h.created_at, h.updated_at,
+  (select name from organisations o where o.id = h.organisation_id) as organisation`;
+
+// Without SMS a phone number cannot be proved. Then an app only sees what it asked for itself,
+// so typing someone else's number shows nothing about them.
+const own = (d: Device) => sql`h.person_id = ${d.person_id} and (${d.verified} or h.created_at >= ${d.since})`;
+
+const checkArea = async (ward_id: string, area_id: string) => {
+  const [area] = await sql`select 1 from areas where id = ${area_id} and ward_id = ${ward_id}`;
+  if (!area) throw notFound();
+};
+
+export async function appRoutes(app: FastifyInstance) {
+  app.get("/config", async () => ({
+    verify_phone: connected.sms,
+    firebase: config.firebase?.client ?? null,
+    wards: await sql`
+      select w.id, w.name_ne, w.name_en, w.lat, w.lng,
+             coalesce((select json_agg(json_build_object('id', a.id, 'name_ne', a.name_ne, 'name_en', a.name_en) order by a.name_en) from areas a where a.ward_id = w.id), '[]') as areas
+        from wards w where exists (select 1 from areas a where a.ward_id = w.id) order by w.name_en`,
+  }));
+
+  app.post("/register/code", { config: { rateLimit: { max: 60, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req) => {
+    if (!connected.sms) throw new AppError(409, "SMS_NOT_CONNECTED");
+    const body = z.object({ phone }).parse(req.body);
+    const code = newCode();
+    const saved = await sql`
+      insert into phone_codes (phone, code_hash, expires_at) values (${body.phone}, ${sha(body.phone + code)}, now() + interval '10 minutes')
+      on conflict (phone) do update set code_hash = excluded.code_hash, tries = 0, expires_at = excluded.expires_at
+       where phone_codes.expires_at < now() + interval '9 minutes'`;
+    if (!saved.count) throw new AppError(429, "WAIT_A_MINUTE");
+    await sendSms(body.phone, `Suniyo code: ${code}`);
+    return { ok: true };
+  });
+
+  app.post("/register", { config: { rateLimit: { max: 200, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req, reply) => {
+    const b = Register.parse(req.body);
+    await checkArea(b.ward_id, b.area_id);
+    if (connected.sms) {
+      const [row] = await sql<{ right: boolean }[]>`
+        update phone_codes set tries = tries + 1 where phone = ${b.phone} and expires_at > now() and tries < 5
+        returning code_hash = ${sha(b.phone + (b.code ?? ""))} as right`;
+      if (!row?.right) throw new AppError(400, "WRONG_CODE");
+      await sql`delete from phone_codes where phone = ${b.phone}`;
+    }
+    const token = newToken();
+    const person_id = await sql.begin(async (tx) => {
+      const [person] = await tx<{ id: string }[]>`
+        insert into people (ward_id, area_id, name, phone, phone_verified, members, special, language)
+        values (${b.ward_id}, ${b.area_id}, ${b.name}, ${b.phone}, ${connected.sms}, ${b.members}, ${b.special}, ${b.language})
+        on conflict (phone) do update set ward_id = excluded.ward_id, area_id = excluded.area_id, name = excluded.name, sample = false,
+          phone_verified = excluded.phone_verified, members = excluded.members, special = excluded.special, language = excluded.language
+        returning id`;
+      await tx`delete from devices where person_id = ${person.id}`; // one phone number, one phone
+      await tx`insert into devices (person_id, token_hash, model, app_version) values (${person.id}, ${sha(token)}, ${b.model ?? null}, ${b.app_version ?? null})`;
+      // Someone who joins during an alert must hear it too.
+      await tx`
+        insert into recipients (alert_id, person_id) select a.id, ${person.id} from alerts a
+         where a.ward_id = ${b.ward_id} and a.cancelled_at is null and a.expires_at > now() and (a.area_ids is null or ${b.area_id} = any(a.area_ids))
+        on conflict do nothing`;
+      await announce({ type: "changed", ward_id: b.ward_id, what: "people" }, tx);
+      return person.id;
+    });
+    reply.status(201);
+    return { token, person_id };
+  });
+
+  // Everything the first screen shows, in one answer.
+  app.get("/home", async (req) => {
+    const d = await deviceOf(req);
+    const [me] = await sql`select p.id, p.name, p.phone, p.members, p.special, p.language, p.ward_id, p.area_id, a.name_ne as area_ne, a.name_en as area_en
+      from people p left join areas a on a.id = p.area_id where p.id = ${d.person_id}`;
+    const [ward] = await sql`select id, name_ne, name_en, phone, lat, lng, risk_level, risk, risk_at, forecast, forecast_at from wards where id = ${d.ward_id}`;
+    const rivers = await sql`
+      select s.id, s.name, s.value, s.warning_level, s.danger_level, s.measured_at,
+             s.measured_at < now() - interval '3 hours' as old,
+             (select s.value - r.value from readings r where r.station_id = s.id and r.measured_at between s.measured_at - interval '4 hours' and s.measured_at - interval '2 hours'
+               order by r.measured_at desc limit 1) as change
+        from ward_stations x join stations s on s.id = x.station_id
+       where x.ward_id = ${d.ward_id} and s.kind = 'river' and s.value is not null order by (s.lat - ${ward.lat}) ^ 2 + (s.lng - ${ward.lng}) ^ 2`;
+    const alerts = await sql`
+      select ${alertColumns}, a.cancelled_at, r.seen_at, r.reply from recipients r join alerts a on a.id = r.alert_id
+       where r.person_id = ${d.person_id} order by a.created_at desc limit 50`;
+    const help = await sql`select ${helpColumns} from help_requests h where ${own(d)} order by h.created_at desc limit 50`;
+    const shelters = await sql`select id, name_ne, name_en, lat, lng, capacity from shelters where ward_id = ${d.ward_id} order by name_en`;
+    const contacts = await sql`select id, name_ne, name_en, phone from contacts where ward_id = ${d.ward_id} order by sort, name_en`;
+    return { me, ward, rivers, alerts, help, shelters, contacts, now: new Date() };
+  });
+
+  app.patch("/me", async (req) => {
+    const d = await deviceOf(req);
+    const b = Profile.parse(req.body);
+    await checkArea(b.ward_id, b.area_id);
+    await sql`update people set name = ${b.name}, ward_id = ${b.ward_id}, area_id = ${b.area_id}, members = ${b.members}, special = ${b.special}, language = ${b.language} where id = ${d.person_id}`;
+    await announce({ type: "changed", ward_id: b.ward_id, what: "people" });
+    return { ok: true };
+  });
+  app.delete("/me", async (req) => { // removes the person and everything about them
+    const d = await deviceOf(req);
+    await sql`delete from people where id = ${d.person_id}`;
+    await announce({ type: "changed", ward_id: d.ward_id, what: "people" });
+    return { ok: true };
+  });
+  app.post("/push-token", async (req) => {
+    const d = await deviceOf(req);
+    const { token } = z.object({ token: z.string().min(20).max(4096) }).parse(req.body);
+    await sql`update devices set push_token = ${token} where id = ${d.id}`;
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>("/alerts/:id/got", async (req) => {
+    const d = await deviceOf(req);
+    await markDelivered(id.parse(req.params.id), d.person_id);
+    return { ok: true };
+  });
+  app.post<{ Params: { id: string } }>("/alerts/:id/seen", async (req) => {
+    const d = await deviceOf(req);
+    await sql`update recipients set seen_at = coalesce(seen_at, now()), delivered_at = coalesce(delivered_at, now()) where alert_id = ${id.parse(req.params.id)} and person_id = ${d.person_id}`;
+    await announce({ type: "changed", ward_id: d.ward_id, what: "alerts" });
+    return { ok: true };
+  });
+  app.post<{ Params: { id: string } }>("/alerts/:id/reply", async (req) => {
+    const d = await deviceOf(req);
+    const { reply } = z.object({ reply: z.enum(["safe", "need_help"]) }).parse(req.body);
+    const done = await sql`
+      update recipients set reply = ${reply}, reply_at = now(), seen_at = coalesce(seen_at, now()), delivered_at = coalesce(delivered_at, now())
+       where alert_id = ${id.parse(req.params.id)} and person_id = ${d.person_id}`;
+    if (!done.count) throw notFound();
+    await announce({ type: "changed", ward_id: d.ward_id, what: "alerts" });
+    return { ok: true };
+  });
+  app.get<{ Params: { id: string } }>("/alerts/:id/voice", async (req, reply) => {
+    const d = await deviceOf(req);
+    const [voice] = await sql<{ wav: Buffer }[]>`
+      select v.wav from recipients r join alerts a on a.id = r.alert_id join voices v on v.id = a.voice_id
+       where r.alert_id = ${id.parse(req.params.id)} and r.person_id = ${d.person_id}`;
+    if (!voice) throw notFound();
+    return reply.type("audio/wav").send(voice.wav);
+  });
+
+  app.post("/help", { config: { rateLimit: { max: 30, timeWindow: "10 minutes" } } }, async (req, reply) => {
+    const d = await deviceOf(req);
+    const b = Help.parse(req.body);
+    await sql.begin(async (tx) => {
+      await tx`
+        insert into help_requests (id, ward_id, person_id, alert_id, kind, people_count, note, lat, lng)
+        values (${b.id}, ${d.ward_id}, ${d.person_id}, ${b.alert_id ?? null}, ${b.kind}, ${b.people_count}, ${b.note}, ${b.lat ?? null}, ${b.lng ?? null})
+        on conflict (id) do nothing`; // the phone sends again when it is not sure
+      await announce({ type: "changed", ward_id: d.ward_id, what: "help" }, tx);
+    });
+    reply.status(201);
+    return { ok: true };
+  });
+  // Only the family can say that it arrived. "No" puts the request back at the start.
+  app.post<{ Params: { id: string } }>("/help/:id/received", async (req) => {
+    const d = await deviceOf(req);
+    const { received } = z.object({ received: z.boolean() }).parse(req.body);
+    const done = received
+      ? await sql`update help_requests h set status = 'received', updated_at = now() where h.id = ${id.parse(req.params.id)} and ${own(d)} and h.status in ('on_the_way','delivered')`
+      : await sql`update help_requests h set status = 'new', not_received = not_received + 1, updated_at = now() where h.id = ${id.parse(req.params.id)} and ${own(d)} and h.status = 'delivered'`;
+    if (!done.count) throw new AppError(409, "ALREADY_CHANGED");
+    await announce({ type: "changed", ward_id: d.ward_id, what: "help" });
+    return { ok: true };
+  });
+  app.post<{ Params: { id: string } }>("/help/:id/cancel", async (req) => {
+    const d = await deviceOf(req);
+    const done = await sql`update help_requests h set status = 'cancelled', updated_at = now() where h.id = ${id.parse(req.params.id)} and ${own(d)} and h.status = 'new'`;
+    if (!done.count) throw new AppError(409, "ALREADY_CHANGED");
+    await announce({ type: "changed", ward_id: d.ward_id, what: "help" });
+    return { ok: true };
+  });
+
+  app.get("/live", {
+    websocket: true,
+    preValidation: async (req) => { (req as unknown as { device: Device }).device = await deviceOf(req); },
+  }, (ws, req) => { void addPhone(ws, (req as unknown as { device: Device }).device).catch((e) => { console.error("live:", e.message); ws.close(1011); }); });
+}

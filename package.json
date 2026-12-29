@@ -1,0 +1,21 @@
+{
+  "name": "suniyo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "server",
+    "dashboard"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w dashboard; wait",
+    "build": "npm run build -w dashboard",
+    "start": "npm start -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w dashboard",
+    "test": "npm test -w server",
+    "share": "npm run build && node scripts/share.mjs",
+    "apk": "sh scripts/build-apk.sh"
+  }
+}

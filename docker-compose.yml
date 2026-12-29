@@ -1,0 +1,24 @@
+# For a ward's own machine or a VPS: docker compose up -d
+# Needs server/.env (see server/.env.example) and DB_PASSWORD in the shell or in a .env file next to this one.
+services:
+  db:
+    image: postgres:17
+    environment: { POSTGRES_USER: suniyo, POSTGRES_DB: suniyo, POSTGRES_PASSWORD: "${DB_PASSWORD:?set DB_PASSWORD}" }
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U suniyo"], interval: 5s, retries: 20 }
+    restart: unless-stopped
+  web:
+    build: .
+    env_file: server/.env
+    environment: &env { DATABASE_URL: "postgres://suniyo:${DB_PASSWORD}@db:5432/suniyo", ROLE: web }
+    ports: ["4000:4000"]
+    volumes: ["./data/suniyo.apk:/app/data/suniyo.apk:ro"]
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+  worker: # sends push, SMS and calls, and collects river data. More people: docker compose up -d --scale worker=3
+    build: .
+    env_file: server/.env
+    environment: { <<: *env, ROLE: worker }
+    depends_on: { web: { condition: service_started } }
+    restart: unless-stopped
+volumes: { db: {} }

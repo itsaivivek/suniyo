@@ -1,0 +1,54 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+:root {
+  --ink: #10222e; --soft: #45596a; --line: rgb(16 34 46 / 0.12);
+  --glass: rgb(255 255 255 / 0.66); --glass-strong: rgb(255 255 255 / 0.86); --edge: rgb(255 255 255 / 0.85); --field: rgb(255 255 255 / 0.75);
+  --press: rgb(16 34 46 / 0.06); --shadow: 0 18px 40px rgb(14 52 80 / 0.12), 0 2px 6px rgb(14 52 80 / 0.06);
+  --sky: linear-gradient(180deg, #e4eff6 0%, #d3e6ef 60%, #c6dfe9 100%);
+  --water: #5fa9cf; --water-deep: #2f7fae;
+  --accent: #0a62ab; --safe: #17713a; --watch: #7a5200; --warning: #a84300; --danger: #b91c1c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #eaf3f9; --soft: #a9bdca; --line: rgb(255 255 255 / 0.14);
+    --glass: rgb(24 40 52 / 0.62); --glass-strong: rgb(24 40 52 / 0.9); --edge: rgb(255 255 255 / 0.16); --field: rgb(10 22 31 / 0.6);
+    --press: rgb(255 255 255 / 0.08); --shadow: 0 18px 40px rgb(0 0 0 / 0.35);
+    --sky: linear-gradient(180deg, #0c1720 0%, #0f212d 60%, #122a38 100%);
+    --water: #1f5f84; --water-deep: #123f5b;
+    --accent: #6cb8f2; --safe: #6fd394; --watch: #f0c05a; --warning: #ffa35c; --danger: #ff8a80;
+  }
+}
+/* Solid buttons keep white text in both modes, so they need the darker colours. */
+:root { --fill-accent: #0a62ab; --fill-safe: #17713a; --fill-watch: #7a5200; --fill-warning: #a84300; --fill-danger: #b91c1c; }
+
+@theme inline {
+  --color-ink: var(--ink); --color-soft: var(--soft); --color-line: var(--line); --color-field: var(--field); --color-press: var(--press);
+  --color-accent: var(--accent); --color-safe: var(--safe); --color-watch: var(--watch); --color-warning: var(--warning); --color-danger: var(--danger);
+  --color-fill-accent: var(--fill-accent); --color-fill-safe: var(--fill-safe); --color-fill-watch: var(--fill-watch);
+  --color-fill-warning: var(--fill-warning); --color-fill-danger: var(--fill-danger);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Roboto, "Kohinoor Devanagari", "Nirmala UI", "Noto Sans Devanagari", sans-serif;
+}
+@layer base {
+  html { background: var(--sky) fixed; }
+  body { min-height: 100dvh; color: var(--ink); font-size: 15px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+  button:not(:disabled), select, summary { cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  h1, h2, h3 { font-weight: 650; letter-spacing: -0.01em; }
+  dialog::backdrop { background: rgb(10 26 38 / 0.35); backdrop-filter: blur(3px); }
+}
+@utility glass {
+  background: var(--glass); border: 1px solid var(--edge); box-shadow: inset 0 1px 0 var(--edge), var(--shadow);
+  backdrop-filter: blur(26px) saturate(1.7); -webkit-backdrop-filter: blur(26px) saturate(1.7);
+}
+@utility glass-strong { background: var(--glass-strong); border: 1px solid var(--edge); box-shadow: inset 0 1px 0 var(--edge), var(--shadow); backdrop-filter: blur(40px) saturate(1.8); -webkit-backdrop-filter: blur(40px) saturate(1.8); }
+@utility field { width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 12px; background: var(--field); border: 1px solid var(--line); }
+
+/* The river behind the glass. Its height is the real level of the nearest station. */
+.river { position: fixed; inset: auto 0 0 0; z-index: -1; pointer-events: none; transition: height 1.6s cubic-bezier(0.22, 1, 0.36, 1); }
+.river svg { position: absolute; bottom: 100%; left: 0; width: 200%; height: 46px; animation: drift 28s linear infinite; }
+.river svg + svg { height: 34px; opacity: 0.55; animation-duration: 19s; animation-direction: reverse; }
+.river div { position: absolute; inset: 0; background: linear-gradient(180deg, var(--water), var(--water-deep)); }
+@keyframes drift { to { transform: translateX(-50%); } }
+@media (prefers-reduced-motion: reduce) { .river svg { animation: none; } * { transition-duration: 0ms !important; } }
+.leaflet-container { font: inherit; border-radius: 16px; }

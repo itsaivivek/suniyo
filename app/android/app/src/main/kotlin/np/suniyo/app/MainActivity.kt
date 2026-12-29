@@ -1,0 +1,205 @@
+package np.suniyo.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
+import android.view.WindowManager
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import com.google.firebase.messaging.FirebaseMessaging
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.util.Locale
+import kotlin.concurrent.thread
+
+class MainActivity : FlutterActivity() {
+    private val main = Handler(Looper.getMainLooper())
+    private var first: JSONObject? = null                        // what opened the app, kept until the screens are ready
+    private var asked: MethodChannel.Result? = null              // one permission question at a time
+    private var voice: MediaPlayer? = null
+    private var speech: TextToSpeech? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        current = WeakReference(this)
+        if (savedInstanceState == null) opened(intent)
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); opened(intent) }
+    override fun onDestroy() { stopVoice(); speech?.shutdown(); AlertCenter.listener = null; super.onDestroy() }
+
+    private fun opened(intent: Intent) {
+        val alert = intent.getStringExtra("alert")
+        overLockScreen(intent.getBooleanExtra("alarm", false))
+        val event = when {
+            alert != null -> JSONObject().put("type", "open").put("id", alert)
+            intent.data?.scheme == "suniyo" -> JSONObject().put("type", "connect").put("server", intent.data?.getQueryParameter("server") ?: return)
+            else -> return
+        }
+        AlertCenter.listener?.invoke(event) ?: run { first = event }
+    }
+    /** Only while a danger alert is on the screen. The app calls "lock_again" when it closes. */
+    private fun overLockScreen(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(on); setTurnScreenOn(on) }
+        else @Suppress("DEPRECATION") (WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON).let { if (on) window.addFlags(it) else window.clearFlags(it) }
+    }
+
+    override fun configureFlutterEngine(engine: FlutterEngine) {
+        super.configureFlutterEngine(engine)
+        EventChannel(engine.dartExecutor.binaryMessenger, "suniyo/events").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
+                AlertCenter.listener = { sink.success(it.toString()) }
+                first?.let { sink.success(it.toString()); first = null }
+            }
+            override fun onCancel(arguments: Any?) { AlertCenter.listener = null }
+        })
+        MethodChannel(engine.dartExecutor.binaryMessenger, "suniyo/native").setMethodCallHandler(::onCall)
+    }
+
+    private fun onCall(call: MethodCall, result: MethodChannel.Result) {
+        val store = Store(this)
+        when (call.method) {
+            "load" -> result.success(mapOf("server" to store.server, "built_in" to store.builtIn, "token" to store.token, "language" to store.language, "home" to store.home, "waiting_help" to store.waitingHelp,
+                "online" to LinkService.online, "model" to "${Build.MANUFACTURER} ${Build.MODEL}", "version" to packageManager.getPackageInfo(packageName, 0).versionName))
+            "save" -> { // only what is given
+                call.argument<String>("server")?.let { store.server = it }; call.argument<String>("built_in")?.let { store.builtIn = it }; call.argument<String>("token")?.let { store.token = it }
+                call.argument<String>("language")?.let { store.language = it }; call.argument<String>("home")?.let { store.home = it }
+                call.argument<String>("waiting_help")?.let { store.waitingHelp = it }
+                result.success(null)
+            }
+            "firebase" -> { store.firebase = call.arguments as String?; if (App.startFirebase(this)) FirebaseMessaging.getInstance().token.addOnSuccessListener { thread { Server.pushToken(applicationContext, it) } }; result.success(null) }
+            "start" -> { LinkService.start(this); result.success(null) }
+            "sign_out" -> { LinkService.stop(this); store.signOut(); NotificationManagerCompat.from(this).cancelAll(); Siren.stop(); result.success(null) }
+            "permissions" -> result.success(permissions())
+            "allow" -> allow(call.arguments as String, result)
+            "reply" -> { val id = call.argument<String>("id")!!; val reply = call.argument<String>("reply")!!
+                if (reply != "seen") AlertCenter.close(this, id)
+                thread { val sent = ReplyReceiver.answer(applicationContext, id, reply); main.post { result.success(sent) } } }
+            "quiet" -> { Siren.stop(); result.success(null) }
+            "siren_on" -> result.success(Siren.playing)
+            "lock_again" -> { // back behind the lock: only the alert itself may be used without unlocking
+                overLockScreen(false)
+                if ((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) moveTaskToBack(true)
+                result.success(null)
+            }
+            "test" -> { Siren.start(applicationContext, 5); result.success(null) }
+            "voice" -> playVoice(call.arguments as String, result)
+            "speak" -> speak(call.argument<String>("text")!!, call.argument<String>("language")!!, result)
+            "hush" -> { stopVoice(); speech?.stop(); result.success(null) }
+            "dial" -> result.success(open(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", call.arguments as String, null))))
+            "sms" -> result.success(open(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", call.argument<String>("phone")!!, null)).putExtra("sms_body", call.argument<String>("text"))))
+            "map" -> { val at = "${call.argument<Double>("lat")},${call.argument<Double>("lng")}"
+                result.success(open(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$at?q=$at(${Uri.encode(call.argument<String>("name"))})")))) }
+            "place" -> place(result)
+            else -> result.notImplemented()
+        }
+    }
+    private fun open(intent: Intent) = runCatching { startActivity(intent) }.isSuccess
+
+    // ---------- permissions ----------
+    private fun permissions() = mapOf(
+        "notifications" to NotificationManagerCompat.from(this).areNotificationsEnabled(),
+        "battery" to (getSystemService(POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName),
+        "lock_screen" to (Build.VERSION.SDK_INT < 34 || getSystemService(NotificationManager::class.java).canUseFullScreenIntent()))
+    @SuppressLint("BatteryLife") // a flood warning must not wait until the phone wakes up by itself
+    private fun allow(what: String, result: MethodChannel.Result) {
+        val app = Uri.fromParts("package", packageName, null)
+        when (what) {
+            "notifications" -> if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                val refusedBefore = getPreferences(MODE_PRIVATE).getBoolean("asked_notifications", false) && !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.POST_NOTIFICATIONS)
+                if (!refusedBefore) { getPreferences(MODE_PRIVATE).edit().putBoolean("asked_notifications", true).apply(); return ask(result, 10, Manifest.permission.POST_NOTIFICATIONS) }
+                open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            } else if (Build.VERSION.SDK_INT >= 26) open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            "battery" -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app))
+            "lock_screen" -> if (Build.VERSION.SDK_INT >= 34) open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, app))
+        }
+        result.success(null) // the app asks again when the person comes back
+    }
+    private fun ask(result: MethodChannel.Result, code: Int, vararg names: String) { asked?.success(null); asked = result; ActivityCompat.requestPermissions(this, names, code) }
+    override fun onRequestPermissionsResult(code: Int, names: Array<out String>, answers: IntArray) {
+        super.onRequestPermissionsResult(code, names, answers)
+        val result = asked ?: return
+        asked = null
+        if (code == 11) if (answers.any { it == PackageManager.PERMISSION_GRANTED }) place(result) else result.success(null) else result.success(null)
+    }
+
+    // ---------- where am I: asked only when a help request is written ----------
+    @SuppressLint("MissingPermission")
+    private fun place(result: MethodChannel.Result) {
+        fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+        val fine = has(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (!fine && !has(Manifest.permission.ACCESS_COARSE_LOCATION)) return ask(result, 11, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        val manager = getSystemService(LOCATION_SERVICE) as LocationManager
+        val providers = listOfNotNull(if (Build.VERSION.SDK_INT >= 31) LocationManager.FUSED_PROVIDER else null, LocationManager.GPS_PROVIDER.takeIf { fine }, LocationManager.NETWORK_PROVIDER)
+            .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+        val stop = CancellationSignal()
+        var done = false
+        fun finish(l: Location?) { if (done) return; done = true; stop.cancel(); result.success(l?.let { mapOf("lat" to it.latitude, "lng" to it.longitude, "accuracy" to it.accuracy.toDouble()) }) }
+        fun last() = providers.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }.filter { System.currentTimeMillis() - it.time < 30 * 60_000 }.minByOrNull { it.accuracy }
+        if (providers.isEmpty()) return finish(null)
+        // Ask GPS and the network together and take the first answer: in a village there is often only GPS, indoors only the network.
+        var open = providers.size
+        for (provider in providers) LocationManagerCompat.getCurrentLocation(manager, provider, stop, ContextCompat.getMainExecutor(this)) {
+            open--
+            if (it != null) finish(it) else if (open == 0) finish(last())
+        }
+        main.postDelayed({ finish(last()) }, 25_000) // a cold GPS needs time. The request can be sent without waiting.
+    }
+
+    // ---------- the officer's voice, or the phone reads the words aloud ----------
+    private val spoken = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private fun stopVoice() { voice?.run { runCatching { stop() }; release() }; voice = null }
+    private fun playVoice(id: String, result: MethodChannel.Result) {
+        Siren.stop(); stopVoice()
+        thread {
+            val file = Server.voice(applicationContext, id)
+            main.post {
+                val ok = file != null && !isDestroyed && runCatching { voice = MediaPlayer().apply { setAudioAttributes(spoken); setDataSource(file.path); prepare(); setOnCompletionListener { stopVoice() }; start() } }.isSuccess
+                result.success(ok)
+            }
+        }
+    }
+    private fun speak(text: String, language: String, result: MethodChannel.Result) {
+        Siren.stop(); stopVoice()
+        fun say(t: TextToSpeech) {
+            val ok = t.setLanguage(if (language == "ne") Locale("ne", "NP") else Locale.ENGLISH) >= TextToSpeech.LANG_AVAILABLE
+            if (ok) { t.setAudioAttributes(spoken); t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "alert") }
+            result.success(ok)
+        }
+        speech?.let { return say(it) }
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(applicationContext) { status -> main.post { val e = engine; if (status == TextToSpeech.SUCCESS && e != null) { speech = e; say(e) } else result.success(false) } }
+    }
+
+    companion object {
+        private var current = WeakReference<MainActivity>(null)
+        /** If the app was open when the phone was locked, Android keeps it behind the lock and the alert would not show. */
+        fun allowOverLock() { Handler(Looper.getMainLooper()).post { current.get()?.takeIf { !it.isDestroyed }?.overLockScreen(true) } }
+        fun openAlert(c: Context, id: String, alarm: Boolean): PendingIntent = PendingIntent.getActivity(c, id.hashCode(),
+            Intent(c, MainActivity::class.java).putExtra("alert", id).putExtra("alarm", alarm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+}
