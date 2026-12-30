@@ -18,11 +18,13 @@ const STATUS_BADGE: Record<WardStatus, string> = {
 
 export function AdminOverviewPage() {
   const { t, lang } = useWords();
+  const me = useMe();
   const { data } = useQuery({ queryKey: ["admin-overview"], queryFn: () => adminApi.get<AdminOverview>("/overview") });
   const [selected, setSelected] = useState<WardSummary | null>(null);
   if (!data) return <Wait />;
   const { wards, people, activity, list } = data;
   const pending = list.filter((w) => w.status === "pending");
+  const smsPaused = me.data && !me.data.sms_settings.enabled;
   const kpis = [
     { to: "/wards?status=pending", icon: Clock, n: wards.pending, label: t("समीक्षा बाँकी वडा", "Pending wards"), sub: t(`${wards.approved} स्वीकृत, कुल ${wards.total}`, `${wards.approved} approved of ${wards.total}`), hot: wards.pending > 0 },
     { to: "/wards?status=approved", icon: ShieldCheck, n: people.verified_with_app, label: t("प्रमाणित एप प्रयोगकर्ता", "Verified app users"), sub: t(`${people.verified} प्रमाणित घरमध्ये`, `of ${people.verified} verified homes`) },
@@ -33,6 +35,12 @@ export function AdminOverviewPage() {
   return (
     <div className="space-y-5">
       <h1 className="px-1 text-2xl">{data.municipality}</h1>
+
+      {smsPaused && (
+        <Link to="/settings" className="glass block rounded-2xl px-4 py-3 font-medium text-warning">
+          {t("SMS फर्वार्डिङ बन्द गरिएको छ (ब्यालेन्स बचत मोड)। सेटिङमा गएर नियन्त्रण गर्न सकिन्छ।", "SMS forwarding is turned OFF (balance-saving mode). Manage it in Settings.")}
+        </Link>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map(({ to, icon: Icon, n, label, sub, hot }) => (

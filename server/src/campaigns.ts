@@ -5,6 +5,7 @@ import { AppError, notFound } from "./errors.ts";
 import { addJob } from "./jobs.ts";
 import { announce } from "./live.ts";
 import { sendSms, startCall } from "./senders.ts";
+import { isSmsEnabled } from "./settings.ts";
 
 export type Audience = "without_app" | "verified_without_app" | "unverified" | "pending_verification" | "all_non_verified";
 export interface NewCampaign {
@@ -51,6 +52,9 @@ export async function previewCampaign(ward_id: string, audience: Audience, areas
 
 export async function sendCampaign(staff: WardStaff, input: NewCampaign): Promise<{ id: string; people: number }> {
   if (!input.sms && !input.call) throw new AppError(400, "CHOOSE_CHANNEL");
+  const smsOn = input.sms ? await isSmsEnabled() : false;
+  const smsReady = !!config.sms && smsOn;
+  const smsDisabledReason = !!config.sms && !smsOn ? "SMS_DISABLED" : null;
   const result = await sql.begin(async (tx) => {
     if (input.area_ids) {
       const [{ n }] = await tx<{ n: number }[]>`select count(*)::int as n from areas where ward_id = ${staff.ward_id} and id = any(${input.area_ids}::uuid[])`;
@@ -72,8 +76,9 @@ export async function sendCampaign(staff: WardStaff, input: NewCampaign): Promis
 
     if (input.sms) {
       await tx`
-        insert into campaign_messages (campaign_id, person_id, channel, status)
-        select ${campaign.id}, p.id, 'sms', case when p.sample then 'sample' when ${!!config.sms} then 'queued' else 'not_connected' end
+        insert into campaign_messages (campaign_id, person_id, channel, status, error)
+        select ${campaign.id}, p.id, 'sms', case when p.sample then 'sample' when ${smsReady} then 'queued' else 'not_connected' end,
+               case when not p.sample and not ${smsReady} then ${smsDisabledReason}::text else null end
           from people p where ${target(tx, staff.ward_id, input.audience, input.area_ids)}
         on conflict (campaign_id, person_id, channel) do nothing`;
     }
@@ -91,7 +96,7 @@ export async function sendCampaign(staff: WardStaff, input: NewCampaign): Promis
     return { id: campaign.id, people: recipients.length };
   });
 
-  if (input.sms && config.sms) await addJob("campaign_sms", { campaign_id: result.id });
+  if (input.sms && smsReady) await addJob("campaign_sms", { campaign_id: result.id });
   if (input.call && config.call) await addJob("campaign_call", { campaign_id: result.id });
   return result;
 }
@@ -117,8 +122,12 @@ export async function campaignMessageJob(channel: Channel, { campaign_id }: { ca
     const text = campaign.message_ne.slice(0, 460);
     await each(batch, channel === "sms" ? 10 : 5, async (m) => {
       try {
+        if (channel === "sms" && !(await isSmsEnabled())) {
+          await sql`update campaign_messages set status = 'not_connected', error = 'SMS_DISABLED', updated_at = now() where id = ${m.id} and status = 'sending'`;
+          return;
+        }
         const sent = channel === "sms" ? await sendSms(m.phone, text) : await startCall(m.phone, m.id, "campaign-call");
-        await sql`update campaign_messages set status = ${!sent ? "not_connected" : sent.waiting ? "handed" : "sent"}, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
+        await sql`update campaign_messages set status = ${!sent ? "not_connected" : sent.waiting ? "handed" : "sent"}, error = null, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
       } catch (e) {
         await sql`update campaign_messages set status = 'failed', error = ${(e as Error).message.slice(0, 200)}, updated_at = now() where id = ${m.id}`;
       }

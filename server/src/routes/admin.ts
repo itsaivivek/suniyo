@@ -6,7 +6,9 @@ import { audit, sql, type Sql } from "../db.ts";
 import { AppError, notFound } from "../errors.ts";
 import { announce } from "../live.ts";
 import { wardAt } from "../places.ts";
+import { LIMITS } from "../rateLimit.ts";
 import { sendSms } from "../senders.ts";
+import { isSmsEnabled } from "../settings.ts";
 
 const id = z.uuid();
 type WithId = { Params: { id: string } };
@@ -107,7 +109,7 @@ export async function adminRoutes(app: FastifyInstance) {
     return { ward, staff, areas, people, help };
   });
 
-  app.post<WithId>("/wards/:id/review", async (req) => {
+  app.post<WithId>("/wards/:id/review", LIMITS.mutation, async (req) => {
     const admin = await superAdminOf(req);
     const wardId = id.parse(req.params.id);
     const b = z.object({
@@ -162,7 +164,7 @@ export async function adminRoutes(app: FastifyInstance) {
       return w;
     });
 
-    if (config.sms) {
+    if (config.sms && await isSmsEnabled()) {
       const admins = await sql<{ phone: string }[]>`select phone from staff where ward_id = ${wardId} and role = 'admin' and phone is not null`;
       const msg = b.action === "approve"
         ? `Suniyo: Your registration for ${updated.name_en} is APPROVED. You can now sign in to the dashboard.`

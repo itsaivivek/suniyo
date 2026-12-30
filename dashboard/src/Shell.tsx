@@ -22,17 +22,21 @@ function useLive(on: boolean) {
       ws.onmessage = (m) => {
         const msg = JSON.parse(m.data) as { type?: string; what?: string };
         if (msg.type === "bell") { void client.invalidateQueries({ queryKey: ["bell"] }); return; }
+        if (msg.type === "settings") {
+          for (const key of ["me", "sms-settings", "sms-gateway"]) void client.invalidateQueries({ queryKey: [key] });
+          return;
+        }
         if (msg.type === "admin_changed") {
           for (const key of ["admin-overview", "admin-wards", "admin-ward", "admin-log"]) void client.invalidateQueries({ queryKey: [key] });
           return;
         }
         const keys: Record<string, string[]> = {
           alerts: ["alerts", "alert", "overview", "admin-overview"],
-          help: ["help", "overview", "admin-overview"],
+          help: ["help", "collections", "overview", "admin-overview"],
           people: ["people", "overview", "preview", "campaigns", "campaign-preview", "admin-overview", "admin-wards"],
           campaigns: ["campaigns", "campaign"],
           risk: ["rivers", "overview"],
-          municipality: ["services", "admin-services", "supplies", "readiness", "admin-overview"],
+          municipality: ["services", "collections", "admin-services", "supplies", "readiness", "admin-overview", "overview"],
         };
         for (const key of keys[msg.what ?? ""] ?? []) void client.invalidateQueries({ queryKey: [key] });
       };
@@ -85,7 +89,7 @@ export function Shell() {
     { to: "/rivers", icon: Waves, text: t("नदी र वर्षा", "Rivers") },
     { to: "/help", icon: HandHeart, text: t("मद्दत", "Help"), count: overview.data?.help.new },
     { to: "/people", icon: Users, text: t("मानिस", "People"), count: overview.data?.people.pending_verification },
-    { to: "/services", icon: Landmark, text: t("नगरपालिका", "Municipality") },
+    { to: "/services", icon: Landmark, text: t("नगरपालिका", "Municipality"), count: overview.data?.collections?.pending },
     { to: "/campaigns", icon: Megaphone, text: t("अभियान", "Campaign") },
     { to: "/settings", icon: Settings, text: t("सेटिङ", "Settings") },
   ];

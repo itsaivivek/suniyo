@@ -32,7 +32,7 @@ export function Supplies() {
           {data.moves.length ? <ul className="max-h-[32rem] divide-y divide-line overflow-y-auto pr-1">{data.moves.map((m) => (
             <li key={m.id} className="flex items-center gap-3 py-2.5">{m.direction === "in" ? <ArrowDownToLine size={20} className="shrink-0 text-safe" /> : <ArrowUpFromLine size={20} className="shrink-0 text-accent" />}
               <span className="flex-1">{(() => { const who = <b>{m.partner ?? wardLabel({ ward_number: m.ward_number, name_ne: m.ward_ne ?? "", name_en: m.ward_en ?? "" }, lang)}</b>, what = <><b className="tabular-nums">{m.qty}</b> {t(...ITEM[m.item])}</>;
-                return lang === "ne" ? <>{who} {m.direction === "in" ? "बाट" : "लाई"} {what}</> : <>{what} {m.direction === "in" ? "from" : "to"} {who}</>; })()}{m.note && <span className="block text-sm">{m.note}</span>}</span>
+                return lang === "ne" ? <>{who} {m.direction === "in" ? "बाट" : "लाई"} {what}</> : <>{what} {m.direction === "in" ? "from" : "to"} {who}</>; })()}{m.note && <span className="block text-sm">{m.note}</span>}{m.direction === "out" && !m.partner && <span className={`block text-xs font-medium ${m.received_at ? "text-safe" : "text-warning"}`}>{m.received_at ? t(`वडाले पायो (${dayClock(m.received_at)})`, `Confirmed received by ward (${dayClock(m.received_at)})`) : t("वडाको पुष्टि बाँकी", "Pending ward confirmation")}</span>}</span>
               <span className="text-right text-sm text-soft tabular-nums">{dayClock(m.at)}</span></li>))}</ul>
             : <Empty>{t("अहिलेसम्म कुनै सामान आएको वा गएको छैन।", "Nothing has come in or gone out yet.")}</Empty>}
         </Card>

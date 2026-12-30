@@ -93,6 +93,8 @@ const ERRORS: Record<string, Pair> = {
   SMS_NO_PHONE: ["textbee मा कुनै फोन जोडिएको छैन। फोनको textbee एपमा लगइन गर्नुहोस्।", "No phone is connected in textbee. Sign in in the textbee app on the phone."],
   SMS_PHONE_PROBLEM: ["SMS फोनले पठाउन सकेन। SIM को ब्यालेन्स र textbee एपको SMS अनुमति हेर्नुहोस्।", "The SMS phone could not send it. Check the balance of the SIM and the SMS permission of the textbee app."],
   SMS_NOT_CONNECTED: ["SMS अझै जोडिएको छैन।", "SMS is not connected yet."],
+  SMS_DISABLED: ["ब्यालेन्स जोगाउन SMS फर्वार्डिङ बन्द गरिएको छ।", "SMS forwarding is turned OFF to protect mobile balance."],
+  SMS_CONFIRM_REQUIRED: ["SMS फेरि खोल्न पुष्टि बक्समा YES लेख्नुहोस्।", "Type YES in the confirmation box to enable SMS forwarding."],
   EMAIL_TAKEN: ["यो इमेल पहिल्यै छ।", "This email is already used."],
   NAME_TAKEN: ["यो नाम पहिल्यै छ।", "This name is already used."],
   ADMIN_ONLY: ["यो काम वडा एडमिनले मात्र गर्न सक्छ।", "Only the ward admin can do this."],

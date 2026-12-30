@@ -4,6 +4,7 @@ import { AppError, notFound } from "./errors.ts";
 import { addJob } from "./jobs.ts";
 import { announce } from "./live.ts";
 import { sendPush, sendSms, startCall } from "./senders.ts";
+import { isSmsEnabled } from "./settings.ts";
 import { resultOf } from "./textbee.ts";
 import type { WardStaff } from "./auth.ts";
 
@@ -53,7 +54,7 @@ export async function sendAlert(staff: WardStaff, input: NewAlert): Promise<{ id
     return alert.id;
   });
   if (config.firebase) await addJob("push", { alert_id: id });
-  if (input.sms !== "none") await addJob("sms", { alert_id: id });
+  if (input.sms !== "none" && config.sms && await isSmsEnabled()) await addJob("sms", { alert_id: id });
   if (input.call !== "none") await addJob("call", { alert_id: id });
   if (input.escalate_minutes) await addJob("escalate", { alert_id: id, channel: "sms" }, input.escalate_minutes * 60);
   return { id };
@@ -62,13 +63,16 @@ export async function sendAlert(staff: WardStaff, input: NewAlert): Promise<{ id
 // Puts an SMS or call in line. One per person and alert, so pressing twice never sends twice.
 // Sample people are written down as "sample" and are never contacted.
 async function queue(db: Sql, alert_id: string, channel: Channel, who: "all" | "without_app" | "unseen") {
-  const ready = channel === "sms" ? !!config.sms : !!config.call;
+  const smsOn = channel === "sms" ? await isSmsEnabled() : false;
+  const ready = channel === "sms" ? !!config.sms && smsOn : !!config.call;
+  const disabledReason = channel === "sms" && !!config.sms && !smsOn ? "SMS_DISABLED" : null;
   const rule = who === "without_app" ? db`and not ${hasApp(db)}` : who === "unseen" ? db`and r.seen_at is null and r.reply is null` : db``;
   const added = await db`
-    insert into messages (alert_id, person_id, channel, status)
-    select r.alert_id, r.person_id, ${channel}, case when p.sample then 'sample' when ${ready} then 'queued' else 'not_connected' end
+    insert into messages (alert_id, person_id, channel, status, error)
+    select r.alert_id, r.person_id, ${channel}, case when p.sample then 'sample' when ${ready} then 'queued' else 'not_connected' end,
+           case when not p.sample and not ${ready} then ${disabledReason}::text else null end
       from recipients r join people p on p.id = r.person_id where r.alert_id = ${alert_id} ${rule}
-    on conflict (alert_id, person_id, channel) do update set status = excluded.status, updated_at = now()
+    on conflict (alert_id, person_id, channel) do update set status = excluded.status, error = excluded.error, updated_at = now()
      where messages.status in ('failed','no_answer','not_connected')`;
   return added.count;
 }
@@ -147,8 +151,12 @@ export async function messageJob(channel: Channel, { alert_id }: { alert_id: str
     if (!batch.length) return;
     await each(batch, channel === "sms" ? 10 : 5, async (m) => {
       try {
+        if (channel === "sms" && !(await isSmsEnabled())) {
+          await sql`update messages set status = 'not_connected', error = 'SMS_DISABLED', updated_at = now() where id = ${m.id} and status = 'sending'`;
+          return;
+        }
         const sent = channel === "sms" ? await sendSms(m.phone, smsText(alert)) : await startCall(m.phone, m.id);
-        await sql`update messages set status = ${!sent ? "not_connected" : sent.waiting ? "handed" : "sent"}, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
+        await sql`update messages set status = ${!sent ? "not_connected" : sent.waiting ? "handed" : "sent"}, error = null, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
       } catch (e) {
         await sql`update messages set status = 'failed', error = ${(e as Error).message.slice(0, 200)}, updated_at = now() where id = ${m.id}`;
       }

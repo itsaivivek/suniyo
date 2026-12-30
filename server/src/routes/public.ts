@@ -5,10 +5,12 @@ import { sha } from "../auth.ts";
 import { config } from "../config.ts";
 import { sql } from "../db.ts";
 import { decodeDocument, DocumentInput, normalIdNumber, saveDocuments } from "../documents.ts";
-import { addressOf, AppError, notFound } from "../errors.ts";
+import { AppError, notFound } from "../errors.ts";
 import { announce } from "../live.ts";
 import { homeMunicipality, placesForChoosing } from "../places.ts";
+import { LIMITS } from "../rateLimit.ts";
 import { fromTwilio } from "../senders.ts";
+import { isSmsEnabled } from "../settings.ts";
 
 const xml = (s: string) => s.replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const twiml = (inside: string) => `<?xml version="1.0" encoding="UTF-8"?><Response>${inside}</Response>`;
@@ -29,7 +31,7 @@ export async function publicRoutes(app: FastifyInstance) {
   app.get("/api/public/config", async () => ({
     municipality: config.municipality,
     municipality_id: homeMunicipality(),
-    verify_phone: config.verifyPhone,
+    verify_phone: config.verifyPhone && await isSmsEnabled(),
     app_ready: !!(config.apkUrl || config.apkPath),
     app_url: `${config.publicUrl}/get`,
     wards: await sql`
@@ -65,7 +67,7 @@ export async function publicRoutes(app: FastifyInstance) {
     return row;
   });
 
-  app.post<{ Params: { token: string } }>("/api/public/verify-id/:token", { bodyLimit: 12 * 1024 * 1024, config: { rateLimit: { max: 20, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req) => {
+  app.post<{ Params: { token: string } }>("/api/public/verify-id/:token", { bodyLimit: 12 * 1024 * 1024, ...LIMITS.publicVerifyUpload }, async (req) => {
     const token = req.params.token;
     if (!token || token.length < 20 || token.length > 200) throw notFound();
     const b = VerifyByToken.parse(req.body);

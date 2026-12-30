@@ -46,13 +46,15 @@ export function NewAlert() {
     onError: () => setConfirm(false),
   });
   if (!me.data) return <Wait />;
-  const { connected } = me.data;
+  const { connected, sms_settings } = me.data;
   const pick = (l: Level) => { setLevel(l); setWords(READY[l][0].text); setPlan(USUAL[l]); };
   const counts = reach.data ?? { people: 0, with_app: 0 };
   const via = (r: Reach) => (r === "everyone" ? counts.people : r === "without_app" ? counts.people - counts.with_app : 0);
   const ready = level && practice && words.title_ne.trim().length > 2 && words.body_ne.trim().length > 2 && counts.people > 0;
   const reachOptions = [{ value: "none" as const, text: t("नपठाउने", "Do not send") }, { value: "without_app" as const, text: t("एप नभएकालाई", "People without the app") }, { value: "everyone" as const, text: t("सबैलाई", "Everyone") }];
-  const off = t("जोडिएको छैन, अहिले जाँदैन", "Not connected, will not be sent now");
+  const off = sms_settings.configured && !sms_settings.enabled
+    ? t("SMS फर्वार्डिङ बन्द गरिएको छ, अहिले जाँदैन", "SMS forwarding is OFF, will not be sent now")
+    : t("जोडिएको छैन, अहिले जाँदैन", "Not connected, will not be sent now");
 
   return (
     <div className="space-y-5">

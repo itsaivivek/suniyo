@@ -58,7 +58,7 @@ export function Campaigns() {
 
   if (!data || !me.data) return <Wait />;
   const { stats, campaigns } = data;
-  const { connected, public_url } = me.data;
+  const { connected, sms_settings, public_url } = me.data;
   const installUrl = `${public_url}/get`;
   const pct = stats.verified ? Math.round((100 * stats.verified_with_app) / stats.verified) : 0;
 
@@ -188,7 +188,7 @@ export function Campaigns() {
                 <input type="checkbox" className="size-4 accent-[#0a62ab]" checked={sms} onChange={(e) => setSms(e.target.checked)} />
                 <span className="text-sm">
                   <b className="flex items-center gap-1.5"><MessageSquare size={16} />SMS</b>
-                  {!connected.sms && <span className="text-xs text-warning">{t("जोडिएको छैन (पालो मात्र राखिन्छ)", "Not connected yet")}</span>}
+                  {!connected.sms && <span className="text-xs text-warning">{sms_settings.configured && !sms_settings.enabled ? t("बन्द गरिएको छ (Kill-Switch)", "Turned OFF (kill-switch)") : t("जोडिएको छैन (पालो मात्र राखिन्छ)", "Not connected yet")}</span>}
                 </span>
               </label>
               {connected.call && <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-line bg-field p-3">
