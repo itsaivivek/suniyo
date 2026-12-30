@@ -1,22 +1,42 @@
-import { hashPassword } from "./auth.ts";
+import { checkPassword, hashPassword } from "./auth.ts";
 import { config } from "./config.ts";
 import { sql } from "./db.ts";
 
-// First start only: municipality super admin from .env, and if SAMPLE_DATA=true, sample wards and people.
-export async function firstStart() {
-  const [{ superCount }] = await sql<{ superCount: number }[]>`select count(*)::int as "superCount" from staff where role = 'super_admin'`;
-  if (!superCount && config.superAdmin) {
-    const [existing] = await sql<{ id: string; role: string }[]>`select id, role from staff where email = ${config.superAdmin.email}`;
-    if (existing) {
-      console.warn(`Super admin email ${config.superAdmin.email} already belongs to a ${existing.role}. Set SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD in .env.`);
-    } else {
-      const password_hash = await hashPassword(config.superAdmin.password);
-      await sql`
-        insert into staff (ward_id, name, email, password_hash, role)
-        values (null, ${`${config.municipality} Super Admin`}, ${config.superAdmin.email}, ${password_hash}, 'super_admin')`;
-      console.log(`Municipality super admin created: ${config.superAdmin.email} (password is SUPER_ADMIN_PASSWORD or ADMIN_PASSWORD in .env)`);
-    }
+// The municipality login follows SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD. It is written when these are new or changed,
+// so a wrong value can be corrected there, and a password changed on the dashboard stays after a restart.
+async function superAdminFromSettings() {
+  const wanted = config.superAdmin;
+  if (!wanted) return;
+  if (wanted.password.length < 10) {
+    console.warn('Super admin login not changed: SUPER_ADMIN_PASSWORD has fewer than 10 letters. In a .env file put quotes around a password with #, like SUPER_ADMIN_PASSWORD="...".');
+    return;
   }
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(724002)`; // several servers can start together
+    const [now] = await tx<{ id: string; email: string; settings_hash: string | null }[]>`
+      select id, email, settings_hash from staff where role = 'super_admin' order by created_at limit 1`;
+    if (now?.settings_hash && now.email === wanted.email && await checkPassword(wanted.password, now.settings_hash)) return;
+    const [taken] = await tx<{ role: string }[]>`select role from staff where email = ${wanted.email} and role <> 'super_admin'`;
+    if (taken) {
+      console.warn(`Super admin login not changed: ${wanted.email} already belongs to a ward ${taken.role}. Choose another SUPER_ADMIN_EMAIL.`);
+      return;
+    }
+    const hash = await hashPassword(wanted.password);
+    if (now) {
+      await tx`update staff set email = ${wanted.email}, password_hash = ${hash}, settings_hash = ${hash} where id = ${now.id}`;
+      await tx`delete from staff_sessions where staff_id = ${now.id}`;
+    } else {
+      await tx`
+        insert into staff (ward_id, name, email, password_hash, settings_hash, role)
+        values (null, ${`${config.municipality} Super Admin`}, ${wanted.email}, ${hash}, ${hash}, 'super_admin')`;
+    }
+    console.log(`Municipality super admin ${now ? "updated" : "created"}: ${wanted.email}`);
+  });
+}
+
+// Every start: the municipality login. First start only, if SAMPLE_DATA=true: a sample ward and people.
+export async function firstStart() {
+  await superAdminFromSettings();
 
   const [{ wardCount }] = await sql<{ wardCount: number }[]>`select count(*)::int as "wardCount" from wards`;
   if (wardCount || !config.sampleData) return;

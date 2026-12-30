@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
-const blank = (v: unknown) => (v === "" ? undefined : v);
+// Spaces around a value come from copying "NAME= value" to a host. They are never meant.
+const blank = (v: unknown) => (typeof v === "string" ? v.trim() || undefined : v);
 // Settings copied from a computer to a host still say "localhost". There that means the empty container itself.
 const onHost = !!process.env.RENDER;
 const local = (v: unknown) => typeof v === "string" && /^\w+:\/\/([^@/]*@)?(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(v);
