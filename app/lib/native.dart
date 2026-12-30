@@ -33,6 +33,7 @@ abstract final class Native {
   static Future<void> dial(String phone) => _channel.invokeMethod('dial', phone);
   static Future<void> sms(String phone, String text) => _channel.invokeMethod('sms', {'phone': phone, 'text': text});
   static Future<void> map(double lat, double lng, String name) => _channel.invokeMethod('map', {'lat': lat, 'lng': lng, 'name': name});
+  static Future<bool> openUrl(String url) async => (await _channel.invokeMethod<bool>('open_url', url))!;
 
   /// {lat, lng, accuracy in metres, age in seconds}, or {problem: refused | off | none}. Can take 25 seconds.
   static Future<Map<String, dynamic>?> place() => _channel.invokeMapMethod<String, dynamic>('place');

@@ -74,11 +74,13 @@ docker run -d --name suniyo-db -e POSTGRES_USER=suniyo -e POSTGRES_DB=suniyo -e 
 cp server/.env.example server/.env
 ```
 
-In `server/.env`, set these two lines:
+In `server/.env`, set these lines:
 
 ```
 DATABASE_URL=postgres://suniyo:local-only@localhost:5432/suniyo
-ADMIN_PASSWORD=<choose one, 10 letters or more>
+SUPER_ADMIN_PASSWORD=<choose one, 10 letters or more>
+SAMPLE_WARD_ADMIN_EMAIL=ward@suniyo.local
+SAMPLE_WARD_ADMIN_PASSWORD=<choose another one, 10 letters or more>
 ```
 
 Then:
@@ -89,7 +91,7 @@ npm run build
 npm start
 ```
 
-Open http://localhost:4000 and sign in with the `ADMIN_EMAIL` and `ADMIN_PASSWORD` from `server/.env`. A sample ward with made-up homes is ready. Sample people are never sent an SMS or a call.
+Open http://localhost:4000 and sign in with the `SAMPLE_WARD_ADMIN_EMAIL` and `SAMPLE_WARD_ADMIN_PASSWORD` from `server/.env`. A sample ward with made-up homes is ready. The municipality, which approves new wards, signs in on the same page with `SUPER_ADMIN_EMAIL` and `SUPER_ADMIN_PASSWORD`. Sample people are never sent an SMS or a call.
 
 **Android app:** `npm run apk -- https://your-server` builds it. This needs the Flutter SDK.
 

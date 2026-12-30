@@ -23,11 +23,11 @@ export async function sendSms(phone: string, text: string): Promise<Sent | null>
   return twilio("Messages", { To: phone, From: config.sms.from, Body: text });
 }
 
-export async function startCall(phone: string, message_id: string): Promise<Sent | null> {
+export async function startCall(phone: string, message_id: string, hookPath = "call"): Promise<Sent | null> {
   if (!config.call) return null;
   return twilio("Calls", {
     To: phone, From: config.call.from, Timeout: "30",
-    Url: `${config.publicUrl}/hooks/call/${message_id}`, StatusCallback: `${config.publicUrl}/hooks/call/${message_id}/status`,
+    Url: `${config.publicUrl}/hooks/${hookPath}/${message_id}`, StatusCallback: `${config.publicUrl}/hooks/${hookPath}/${message_id}/status`,
   });
 }
 

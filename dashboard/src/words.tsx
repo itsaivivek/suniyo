@@ -1,5 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { ApiError, type HelpStatus, type Kind, type Level, type Named, type Reason, type Risk, type Special } from "./api.ts";
+import {
+  ApiError, type Audience, type HelpStatus, type IdType, type Kind, type Level,
+  type Named, type Reason, type Risk, type Special, type VerificationStatus, type WardStatus,
+} from "./api.ts";
 
 type Lang = "ne" | "en";
 interface Words { lang: Lang; setLang: (l: Lang) => void; t: (ne: string, en: string) => string; name: (x: Named) => string; area: (x: { area_ne: string | null; area_en: string | null }) => string }
@@ -26,6 +29,22 @@ export const MESSAGE: Record<string, Pair> = {
   queued: ["पालोमा", "Waiting"], sending: ["पठाउँदै", "Sending"], sent: ["पठाइयो", "Sent"], answered: ["उठायो", "Answered"], no_answer: ["उठाएन", "No answer"], failed: ["गएन", "Failed"],
   not_connected: ["जोडिएको छैन", "Not connected"], sample: ["नमुना, पठाइएन", "Sample, not sent"], cancelled: ["रद्द", "Cancelled"],
 };
+export const WARD_STATUS: Record<WardStatus, Pair> = {
+  pending: ["समीक्षा बाँकी", "Pending review"], approved: ["स्वीकृत", "Approved"], rejected: ["अस्वीकृत", "Rejected"], suspended: ["निलम्बित", "Suspended"],
+};
+export const VERIFICATION: Record<VerificationStatus, Pair> = {
+  unverified: ["अप्रमाणित", "Unverified"], pending: ["जाँच बाँकी", "Pending check"], verified: ["प्रमाणित", "Verified"], rejected: ["अस्वीकृत", "Rejected"],
+};
+export const ID_TYPE: Record<IdType, Pair> = {
+  citizenship: ["नागरिकता", "Citizenship"], nid: ["राष्ट्रिय परिचयपत्र (NID)", "National ID (NID)"],
+};
+export const AUDIENCE: Record<Audience, Pair> = {
+  without_app: ["एप नभएका सबै", "Everyone without the app"],
+  verified_without_app: ["प्रमाणित तर एप नभएका", "Verified residents without the app"],
+  unverified: ["कागजात नबुझाएका", "Unverified (no ID submitted)"],
+  pending_verification: ["जाँच बाँकी रहेका", "Pending ID verification"],
+  all_non_verified: ["प्रमाणित एप प्रयोगकर्ता बाहेक सबै", "All except verified app users"],
+};
 
 export function useReason() {
   const { t } = useWords();
@@ -47,9 +66,12 @@ export function useReason() {
 const ERRORS: Record<string, Pair> = {
   WRONG_LOGIN: ["इमेल वा पासवर्ड मिलेन।", "The email or password is not right."],
   TOO_MANY: ["धेरै पटक प्रयास भयो। केही मिनेटपछि फेरि गर्नुहोस्।", "Too many tries. Wait a few minutes."],
-  NOBODY_HERE: ["यो ठाउँमा कोही दर्ता छैन।", "Nobody is registered in this place."],
+  WAIT_A_MINUTE: ["एक मिनेटपछि फेरि प्रयास गर्नुहोस्।", "Wait a minute, then try again."],
+  WRONG_CODE: ["SMS कोड मिलेन। फेरि हेर्नुहोस्।", "The SMS code is not right. Check again."],
+  NOBODY_HERE: ["यो ठाउँमा कोही दर्ता छैन।", "Nobody is registered in this group."],
   NOT_ENOUGH_STOCK: ["यो संस्थासँग यति सामान छैन।", "This organisation does not have this many."],
   CHOOSE_ORGANISATION: ["संस्था र संख्या छान्नुहोस्।", "Choose the organisation and the amount."],
+  CHOOSE_CHANNEL: ["SMS वा फोन कल मध्ये कम्तीमा एक छान्नुहोस्।", "Choose SMS, phone call, or both."],
   WHO_GOES: ["को जाँदैछ लेख्नुहोस्।", "Write who is going."],
   ALREADY_CHANGED: ["यो अरूले मिलाइसक्यो।", "Someone already changed this."],
   CHECK_INPUT: ["भरेको कुरा फेरि हेर्नुहोस्।", "Check what you filled in."],
@@ -57,16 +79,42 @@ const ERRORS: Record<string, Pair> = {
   EMAIL_TAKEN: ["यो इमेल पहिल्यै छ।", "This email is already used."],
   NAME_TAKEN: ["यो नाम पहिल्यै छ।", "This name is already used."],
   ADMIN_ONLY: ["यो काम वडा एडमिनले मात्र गर्न सक्छ।", "Only the ward admin can do this."],
+  SUPER_ADMIN_ONLY: ["यो काम नगरपालिका सुपर एडमिनले मात्र गर्न सक्छ।", "Only the municipality super admin can do this."],
+  WARD_ONLY: ["यो पाना वडाको खाताको लागि मात्र हो।", "This page is only for ward accounts."],
+  WARD_PENDING: ["यो वडाको दर्ता नगरपालिकाबाट स्वीकृत हुन बाँकी छ।", "This ward registration is still waiting for municipality approval."],
+  WARD_REJECTED: ["यो वडाको दर्ता अस्वीकृत भएको छ।", "This ward registration was rejected."],
+  WARD_SUSPENDED: ["यो वडाको पहुँच नगरपालिकाले रोकेको छ।", "This ward's access has been suspended by the municipality."],
+  WARD_NUMBER_TAKEN: ["यो नगरपालिकामा यो वडा नम्बर पहिल्यै दर्ता छ।", "This ward number is already registered in this municipality."],
+  REJECT_FIRST: ["पहिले वडालाई अस्वीकृत गर्नुहोस्।", "Reject the ward before deleting it."],
+  PHONE_ALREADY_REGISTERED: ["यो मोबाइल नम्बर पहिल्यै दर्ता छ।", "This mobile number is already registered."],
+  BAD_DOCUMENT: ["कागजातको फाइल मिलेन। JPG, PNG, WebP वा PDF छान्नुहोस्।", "Invalid document file. Upload JPG, PNG, WebP, or PDF."],
+  DOCUMENT_TOO_LARGE: ["फाइल धेरै ठूलो छ (अधिकतम 5 MB)।", "File is too large (maximum 5 MB)."],
+  LINK_EXPIRED: ["यो लिङ्कको समय सकियो। एपबाट फेरि खोल्नुहोस्।", "This upload link expired. Open it again from the app."],
   BAD_RECORDING: ["आवाज राम्ररी आएन। फेरि रेकर्ड गर्नुहोस्।", "The recording did not work. Record it again."],
 };
 export function useProblem() {
   const { t } = useWords();
   return (e: unknown) => {
-    const pair = e instanceof ApiError ? ERRORS[e.code] : undefined;
-    return pair ? t(...pair) : t("भएन। इन्टरनेट हेरेर फेरि गर्नुहोस्।", "That did not work. Check the internet and try again.");
+    if (e instanceof ApiError) {
+      const pair = ERRORS[e.code];
+      const note = typeof e.body.note === "string" && e.body.note ? ` (${e.body.note})` : "";
+      if (pair) return t(...pair) + note;
+    }
+    return t("भएन। इन्टरनेट हेरेर फेरि गर्नुहोस्।", "That did not work. Check the internet and try again.");
   };
 }
+
+export const wardLabel = (w: { ward_number?: number | null; name_ne?: string; name_en?: string }, lang: Lang) => {
+  const n = lang === "ne" ? (w.name_ne ?? w.name_en ?? "") : (w.name_en || w.name_ne || "");
+  return w.ward_number ? (lang === "ne" ? `वडा ${w.ward_number} · ${n}` : `Ward ${w.ward_number} · ${n}`) : n;
+};
 
 const place = { timeZone: "Asia/Kathmandu" } as const;
 export const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { ...place, hour: "2-digit", minute: "2-digit" });
 export const dayClock = (iso: string) => new Date(iso).toLocaleString("en-GB", { ...place, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+export function csvCell(value: unknown): string {
+  const s = String(value ?? "");
+  const safe = /^[=@\t\r]/.test(s) || (/^[+-]/.test(s) && !/^\+977\d+$/.test(s)) ? `'${s}` : s;
+  return `"${safe.replaceAll('"', '""')}"`;
+}

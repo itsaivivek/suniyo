@@ -7,12 +7,14 @@ interface Jobs {
   push: { alert_id: string };
   sms: { alert_id: string };
   call: { alert_id: string };
+  campaign_sms: { campaign_id: string };
+  campaign_call: { campaign_id: string };
   escalate: { alert_id: string; channel: "sms" | "call" };
   rivers: object;
   forecast: object;
   cleanup: object;
 }
-const NAMES: (keyof Jobs)[] = ["push", "sms", "call", "escalate", "rivers", "forecast", "cleanup"];
+const NAMES: (keyof Jobs)[] = ["push", "sms", "call", "campaign_sms", "campaign_call", "escalate", "rivers", "forecast", "cleanup"];
 let boss: PgBoss | undefined;
 
 export async function addJob<K extends keyof Jobs>(name: K, data: Jobs[K], afterSeconds = 0) {
@@ -28,6 +30,7 @@ export async function startJobs() {
   if (!config.worker) return;
 
   const { pushJob, messageJob, escalateJob } = await import("./alerts.ts");
+  const { campaignMessageJob } = await import("./campaigns.ts");
   const { refreshAll, refreshForecasts, assessWards } = await import("./rivers.ts");
   const work = async <K extends keyof Jobs>(name: K, run: (data: Jobs[K]) => Promise<void>) => {
     await boss!.work<Jobs[K]>(name, { pollingIntervalSeconds: 2 }, async (jobs) => { for (const job of jobs) await run(job.data); });
@@ -35,6 +38,8 @@ export async function startJobs() {
   await work("push", pushJob);
   await work("sms", (d) => messageJob("sms", d));
   await work("call", (d) => messageJob("call", d));
+  await work("campaign_sms", (d) => campaignMessageJob("sms", d));
+  await work("campaign_call", (d) => campaignMessageJob("call", d));
   await work("escalate", escalateJob);
   await work("rivers", refreshAll);
   await work("forecast", async () => { await refreshForecasts(); await assessWards(); });
@@ -42,7 +47,8 @@ export async function startJobs() {
     await sql`delete from readings where measured_at < now() - interval '90 days'`;
     await sql`delete from staff_sessions where expires_at < now()`;
     await sql`delete from phone_codes where expires_at < now()`;
-    await sql`delete from voices v where created_at < now() - interval '1 day' and not exists (select 1 from alerts a where a.voice_id = v.id)`;
+    await sql`delete from verify_links where expires_at < now()`;
+    await sql`delete from voices v where created_at < now() - interval '1 day' and not exists (select 1 from alerts a where a.voice_id = v.id) and not exists (select 1 from campaigns c where c.voice_id = v.id)`;
   });
   await boss.schedule("rivers", "*/10 * * * *");
   await boss.schedule("forecast", "5 */3 * * *");

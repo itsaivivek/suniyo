@@ -16,8 +16,13 @@ const env = z.object({
   DATABASE_URL: z.string(),
   PORT: z.coerce.number().default(4000),
   PUBLIC_URL: z.preprocess((v) => (onHost && local(v) ? undefined : blank(v)) ?? process.env.RENDER_EXTERNAL_URL, z.url().default("http://localhost:4000")).transform((u) => u.replace(/\/+$/, "")),
+  SUPER_ADMIN_EMAIL: text,
+  SUPER_ADMIN_PASSWORD: text,
   ADMIN_EMAIL: text,
   ADMIN_PASSWORD: text,
+  SAMPLE_WARD_ADMIN_EMAIL: text,
+  SAMPLE_WARD_ADMIN_PASSWORD: text,
+  MUNICIPALITY_NAME: z.preprocess(blank, z.string().default("Municipality")),
   SAMPLE_DATA: z.preprocess((v) => v === "true", z.boolean()),
   ROLE: z.preprocess(blank, z.enum(["all", "web", "worker"]).default("all")),
   SMS_PROVIDER: z.preprocess(blank, z.enum(["sparrow", "twilio"]).optional()),
@@ -43,11 +48,17 @@ function firebase() {
   };
 }
 
+const superEmail = env.SUPER_ADMIN_EMAIL ?? env.ADMIN_EMAIL;
+const superPassword = env.SUPER_ADMIN_PASSWORD ?? env.ADMIN_PASSWORD;
+
 export const config = {
   databaseUrl: env.DATABASE_URL,
   port: env.PORT,
   publicUrl: env.PUBLIC_URL,
-  admin: env.ADMIN_EMAIL && env.ADMIN_PASSWORD ? { email: env.ADMIN_EMAIL.toLowerCase(), password: env.ADMIN_PASSWORD } : null,
+  municipality: env.MUNICIPALITY_NAME,
+  superAdmin: superEmail && superPassword ? { email: superEmail.toLowerCase(), password: superPassword } : null,
+  sampleWardAdmin: env.SAMPLE_WARD_ADMIN_EMAIL && env.SAMPLE_WARD_ADMIN_PASSWORD
+    ? { email: env.SAMPLE_WARD_ADMIN_EMAIL.toLowerCase(), password: env.SAMPLE_WARD_ADMIN_PASSWORD } : null,
   sampleData: env.SAMPLE_DATA,
   web: env.ROLE !== "worker",
   worker: env.ROLE !== "web",

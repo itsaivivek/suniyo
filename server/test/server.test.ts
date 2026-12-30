@@ -11,7 +11,7 @@ const { startJobs, stopJobs, addJob } = await import("../src/jobs.ts");
 const { firstStart } = await import("../src/sample.ts");
 const { escalateJob } = await import("../src/alerts.ts");
 
-let app: Awaited<ReturnType<typeof buildApp>>, base = "", cookie = "";
+let app: Awaited<ReturnType<typeof buildApp>>, base = "", cookie = "", superCookie = "";
 let areas: { id: string; name_en: string }[], ward_id = "";
 
 before(async () => {
@@ -19,7 +19,11 @@ before(async () => {
   await firstStart(); await startJobs();
   app = await buildApp(); await startLive();
   base = await app.listen({ port: 0, host: "127.0.0.1" });
+  const sr = await fetch(`${base}/api/ward/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "super@test.np", password: "super-password-1" }) });
+  assert.equal(sr.status, 200);
+  superCookie = sr.headers.get("set-cookie")!.split(";")[0];
   const r = await fetch(`${base}/api/ward/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "A@test.np", password: "test-password-1" }) });
+  assert.equal(r.status, 200);
   cookie = r.headers.get("set-cookie")!.split(";")[0];
   const me = (await ward("GET", "/me")).body;
   areas = me.areas; ward_id = me.ward.id;
@@ -32,6 +36,7 @@ async function call(method: string, path: string, headers: Record<string, string
   return { status: r.status, body: await r.json().catch(() => null) };
 }
 const ward = (method: string, path: string, body?: unknown) => call(method, `/api/ward${path}`, { cookie }, body);
+const admin = (method: string, path: string, body?: unknown) => call(method, `/api/admin${path}`, { cookie: superCookie }, body);
 const phone = (token: string, method: string, path: string, body?: unknown) => call(method, `/api/app${path}`, { authorization: `Bearer ${token}` }, body);
 const area = (name: string) => areas.find((a) => a.name_en === name)!.id;
 let counter = 0;
@@ -229,9 +234,118 @@ test("one ward cannot see or change another ward", async () => {
 
 test("a call answer that Twilio did not sign is refused, and the background queue works", async () => {
   assert.equal((await fetch(`${base}/hooks/call/${randomUUID()}`, { method: "POST", body: new URLSearchParams({ Digits: "1" }) })).status, 403);
+  assert.equal((await fetch(`${base}/hooks/campaign-call/${randomUUID()}`, { method: "POST", body: new URLSearchParams({}) })).status, 403);
   const p = await join("Naya Basti");
   await addJob("cleanup", {});
   await until(async () => (await sql`select 1 from pgboss.job where name = 'cleanup' and state = 'completed'`).length > 0, 8000);
   assert.equal((await phone(p.token, "DELETE", "/me")).status, 200);
   assert.equal((await phone(p.token, "GET", "/home")).status, 401);
+});
+
+test("municipality super admin approves, rejects and suspends registered wards", async () => {
+  assert.equal((await call("GET", "/api/admin/overview", { cookie })).status, 403);
+  assert.equal((await call("GET", "/api/ward/overview", { cookie: superCookie })).status, 403);
+  assert.equal((await admin("GET", "/overview")).status, 200);
+
+  const reg = await call("POST", "/api/ward/register", {}, {
+    ward_number: 2, municipality: "Test Municipality", name_ne: "वडा २", name_en: "Ward 2",
+    office_address: "Main Road", phone: "084-000002", lat: 28.55, lng: 81.12,
+    admin_name: "Ward Two Admin", email: "ward2@test.np", password: "ward2-password-1",
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.body.status, "pending");
+
+  // Pending ward cannot log in or appear in public config
+  assert.equal((await call("POST", "/api/ward/login", {}, { email: "ward2@test.np", password: "ward2-password-1" })).body.code, "WARD_PENDING");
+  assert.ok(!(await call("GET", "/api/public/config", {})).body.wards.some((w: any) => w.id === reg.body.id));
+
+  // Duplicate ward number blocked in same municipality
+  assert.equal((await call("POST", "/api/ward/register", {}, {
+    ward_number: 2, municipality: "Test Municipality", name_ne: "वडा २", name_en: "Ward 2 Dup",
+    phone: "084-000003", lat: 28.55, lng: 81.12, admin_name: "Dup", email: "ward2dup@test.np", password: "ward2-password-1",
+  })).status, 409);
+
+  // Super admin approves ward 2
+  assert.equal((await admin("POST", `/wards/${reg.body.id}/review`, { action: "approve", note: "Verified office" })).status, 200);
+  assert.ok((await call("GET", "/api/public/config", {})).body.wards.some((w: any) => w.id === reg.body.id));
+
+  const login2 = await fetch(`${base}/api/ward/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "ward2@test.np", password: "ward2-password-1" }) });
+  assert.equal(login2.status, 200);
+  const ward2Cookie = login2.headers.get("set-cookie")!.split(";")[0];
+  assert.equal((await call("GET", "/api/ward/overview", { cookie: ward2Cookie })).status, 200);
+
+  // Suspending immediately revokes existing session
+  assert.equal((await admin("POST", `/wards/${reg.body.id}/review`, { action: "suspend", note: "Audit check" })).status, 200);
+  assert.equal((await call("GET", "/api/ward/overview", { cookie: ward2Cookie })).status, 401);
+  assert.equal((await call("POST", "/api/ward/login", {}, { email: "ward2@test.np", password: "ward2-password-1" })).body.code, "WARD_SUSPENDED");
+});
+
+test("resident registers with citizenship/NID, ward verifies document, link code connects app, and campaigns target non-app users", async () => {
+  // Minimal valid PNG magic header + padding
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]).toString("base64");
+  const fakeHtml = Buffer.from("<html><script>alert(1)</script></html>").toString("base64");
+
+  // Fake image disguised as PNG is rejected by magic-byte check
+  const bad = await call("POST", "/api/public/register", {}, {
+    name: "Bad File", phone: "9841000010", ward_id, area_id: area("Purano Ghat"),
+    members: 3, special: [], language: "ne", id_type: "citizenship", id_number: "12-01-75-0001", consent: true,
+    front: { mime: "image/png", data: fakeHtml },
+  });
+  assert.equal(bad.body.code, "BAD_DOCUMENT");
+
+  // Valid citizenship upload
+  const res = await call("POST", "/api/public/register", {}, {
+    name: "Ram Bahadur", phone: "9841000011", ward_id, area_id: area("Purano Ghat"),
+    members: 5, special: ["elderly"], language: "ne", address_note: "Near old bridge",
+    id_type: "citizenship", id_number: "12-01-75-1234", consent: true,
+    front: { mime: "image/png", data: fakePng },
+  });
+  assert.equal(res.status, 201);
+  assert.equal(res.body.verification_status, "pending");
+  assert.ok(res.body.link_code);
+
+  // Duplicate phone cannot overwrite or leak existing pending/verified registration without OTP
+  const dup = await call("POST", "/api/public/register", {}, {
+    name: "Attacker", phone: "9841000011", ward_id, area_id: area("Naya Basti"),
+    members: 1, special: [], language: "ne", id_type: "nid", id_number: "99999", consent: true,
+    front: { mime: "image/png", data: fakePng },
+  });
+  assert.equal(dup.body.code, "PHONE_ALREADY_REGISTERED");
+
+  // Ward can view document and verify resident
+  const docRes = await fetch(`${base}/api/ward/people/${res.body.person_id}/documents/front`, { headers: { cookie } });
+  assert.equal(docRes.status, 200);
+  assert.equal(docRes.headers.get("x-content-type-options"), "nosniff");
+
+  const beforeVerify = (await ward("GET", "/overview")).body.people;
+  assert.equal((await ward("POST", `/people/${res.body.person_id}/verify`, { action: "verify", note: "Belongs to Ward 1" })).status, 200);
+  const afterVerify = (await ward("GET", "/overview")).body.people;
+  assert.equal(afterVerify.verified, beforeVerify.verified + 1);
+  assert.equal(afterVerify.verified_without_app, beforeVerify.verified_without_app + 1);
+
+  // Campaign targets verified residents without the app honestly
+  const camp = await ward("POST", "/campaigns", {
+    title: "Install app drive", message_ne: "कृपया सुनियो एप राख्नुहोस्।", message_en: "Please install Suniyo app.",
+    audience: "verified_without_app", area_ids: null, voice_id: null, sms: true, call: true,
+  });
+  assert.equal(camp.status, 201);
+  const detail = (await ward("GET", `/campaigns/${camp.body.id}`)).body;
+  const ram = detail.recipients.find((r: any) => r.phone === "+9779841000011");
+  assert.deepEqual(ram.messages, { sms: "not_connected", call: "not_connected" });
+  assert.ok(detail.recipients.filter((r: any) => r.sample).every((r: any) => r.messages.sms === "sample" && r.messages.call === "sample"));
+
+  // Claiming verified web registration in mobile app requires the link code
+  const refused = await call("POST", "/api/app/register", {}, {
+    name: "Ram Bahadur", phone: "9841000011", ward_id, area_id: area("Purano Ghat"),
+    members: 5, special: ["elderly"], language: "ne",
+  });
+  assert.equal(refused.body.code, "PHONE_ALREADY_REGISTERED");
+
+  const linked = await call("POST", "/api/app/register", {}, {
+    name: "Ram Bahadur", phone: "9841000011", link_code: res.body.link_code, ward_id, area_id: area("Purano Ghat"),
+    members: 5, special: ["elderly"], language: "ne",
+  });
+  assert.equal(linked.status, 201);
+  assert.equal((await phone(linked.body.token, "GET", "/home")).body.me.verification_status, "verified");
+  assert.equal((await ward("GET", "/overview")).body.people.verified_with_app, afterVerify.verified_with_app + 1);
 });

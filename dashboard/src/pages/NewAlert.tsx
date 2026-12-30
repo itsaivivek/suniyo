@@ -121,7 +121,7 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
   return <button type="button" aria-pressed={on} onClick={onClick} className={`min-h-10 rounded-full px-4 font-medium transition ${on ? "bg-fill-accent text-white" : "border border-line bg-field hover:bg-press"}`}>{children}</button>;
 }
 
-function Voice({ voice, onChange }: { voice: Blob | null; onChange: (b: Blob | null) => void }) {
+export function Voice({ voice, onChange }: { voice: Blob | null; onChange: (b: Blob | null) => void }) {
   const { t } = useWords();
   const [seconds, setSeconds] = useState<number | null>(null), [failed, setFailed] = useState(false), [opening, setOpening] = useState(false), [url, setUrl] = useState<string | null>(null);
   const recording = useRef<Awaited<ReturnType<typeof startRecording>> | null>(null);

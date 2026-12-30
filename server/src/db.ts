@@ -20,6 +20,6 @@ export async function migrate() {
   });
 }
 
-export async function audit(db: Sql, ward_id: string, staff_id: string | null, action: string, detail: object = {}) {
+export async function audit(db: Sql, ward_id: string | null, staff_id: string | null, action: string, detail: object = {}) {
   await db`insert into audit_log (ward_id, staff_id, action, detail) values (${ward_id}, ${staff_id}, ${action}, ${db.json(detail as never)})`;
 }

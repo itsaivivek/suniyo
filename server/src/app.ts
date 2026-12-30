@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { ZodError } from "zod";
 import { config } from "./config.ts";
 import { addressOf, AppError } from "./errors.ts";
+import { adminRoutes } from "./routes/admin.ts";
 import { appRoutes } from "./routes/app.ts";
 import { publicRoutes } from "./routes/public.ts";
 import { wardRoutes } from "./routes/ward.ts";
@@ -27,7 +28,9 @@ export async function buildApp() {
   await app.register(helmet, {
     contentSecurityPolicy: { directives: {
       defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'", "'unsafe-inline'"], mediaSrc: ["'self'", "blob:"],
-      imgSrc: ["'self'", "data:", "https://tile.openstreetmap.org"], connectSrc: ["'self'", config.publicUrl.replace(/^http/, "ws")],
+      imgSrc: ["'self'", "data:", "blob:", "https://tile.openstreetmap.org"],
+      frameSrc: ["'self'", "blob:"],
+      connectSrc: ["'self'", config.publicUrl.replace(/^http/, "ws")],
       upgradeInsecureRequests: config.publicUrl.startsWith("https://") ? [] : null,
     } },
     referrerPolicy: { policy: "strict-origin-when-cross-origin" }, // the map tiles ask for it
@@ -40,6 +43,7 @@ export async function buildApp() {
   app.addHook("onSend", async (req, reply) => { if (req.url.startsWith("/api/")) reply.header("Cache-Control", "no-store"); });
   await app.register(appRoutes, { prefix: "/api/app" });
   await app.register(wardRoutes, { prefix: "/api/ward" });
+  await app.register(adminRoutes, { prefix: "/api/admin" });
   await app.register(publicRoutes);
 
   const site = fileURLToPath(new URL("../../dashboard/dist", import.meta.url));

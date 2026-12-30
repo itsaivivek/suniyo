@@ -68,13 +68,13 @@ function Channels({ me, admin }: { me: Me; admin: boolean }) {
 }
 function Ward({ me, onDone }: { me: Me; onDone: () => void }) {
   const { t } = useWords();
-  const w = me.ward;
-  const [f, setF] = useState({ name_ne: w.name_ne, name_en: w.name_en, phone: w.phone ?? "", lat: String(w.lat), lng: String(w.lng), rain_watch_mm: String(w.rain_watch_mm) });
+  const w = me.ward!;
+  const [f, setF] = useState({ name_ne: w.name_ne, name_en: w.name_en, office_address: w.office_address ?? "", phone: w.phone ?? "", lat: String(w.lat), lng: String(w.lng), rain_watch_mm: String(w.rain_watch_mm) });
   const save = useMutation({ mutationFn: () => api.patch("/ward", { ...f, phone: f.phone || null, lat: Number(f.lat), lng: Number(f.lng), rain_watch_mm: Number(f.rain_watch_mm) }), onSuccess: onDone });
   const input = (key: keyof typeof f, label: string, more: React.InputHTMLAttributes<HTMLInputElement> = {}) => <Field label={label}><input className="field" required value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })} {...more} /></Field>;
   return (
-    <Card title={t("वडा", "Ward")}><form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-      {input("name_ne", t("नाम (नेपाली)", "Name (Nepali)"))}{input("name_en", t("नाम (English)", "Name (English)"))}{input("phone", t("वडा कार्यालयको फोन", "Ward office phone"), { required: false, type: "tel" })}
+    <Card title={w.ward_number ? t(`वडा ${w.ward_number}`, `Ward ${w.ward_number}`) : t("वडा", "Ward")}><form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+      {input("name_ne", t("नाम (नेपाली)", "Name (Nepali)"))}{input("name_en", t("नाम (English)", "Name (English)"))}{input("office_address", t("कार्यालयको ठेगाना", "Office address"), { required: false })}{input("phone", t("वडा कार्यालयको फोन", "Ward office phone"), { required: false, type: "tel" })}
       <div className="grid grid-cols-2 gap-3">{input("lat", t("अक्षांश", "Latitude"), { inputMode: "decimal" })}{input("lng", t("देशान्तर", "Longitude"), { inputMode: "decimal" })}</div>{input("rain_watch_mm", t("24 घण्टामा कति मिमि वर्षा भए ध्यान दिने?", "Watch when the 24 hour rain forecast is above (mm)"), { type: "number", min: 10, max: 500 })}
       <Problem error={save.error} /><div className="flex items-center justify-end gap-3">{save.isSuccess && <span role="status" className="font-medium text-safe">{t("राखियो", "Saved")}</span>}<Button type="submit" disabled={save.isPending}>{t("राख्नुहोस्", "Save")}</Button></div></form></Card>
   );

@@ -1,8 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { cancelAlert, preview, remind, sendAlert } from "../alerts.ts";
-import { checkPassword, endSession, hashPassword, staffOf, startSession, type Staff } from "../auth.ts";
+import { checkPassword, endSession, hashPassword, sha, staffOf, startSession, wardStaffOf, type Staff, type WardStaff } from "../auth.ts";
+import { previewCampaign, sendCampaign } from "../campaigns.ts";
 import { config } from "../config.ts";
 import { audit, sql } from "../db.ts";
 import { addressOf, AppError, notFound } from "../errors.ts";
@@ -26,7 +27,35 @@ const Alert = z.object({
   sms: z.enum(["none", "without_app", "everyone"]), call: z.enum(["none", "without_app", "everyone"]),
   escalate_minutes: z.number().int().min(1).max(120).nullable(), hours: z.number().int().min(1).max(72),
 });
-const Person = z.object({ name: z.string().trim().min(2).max(80), phone: mobile, area_id: id.nullable(), members: z.number().int().min(1).max(50).default(1), special });
+const Person = z.object({
+  name: z.string().trim().min(2).max(80), phone: mobile, area_id: id.nullable(),
+  members: z.number().int().min(1).max(50).default(1), special,
+  verification_status: z.enum(["verified", "unverified"]).default("verified"),
+});
+const WardRegister = z.object({
+  ward_number: z.number().int().min(1).max(99),
+  municipality: z.string().trim().min(2).max(120).default(config.municipality),
+  name_ne: name,
+  name_en: name,
+  office_address: z.string().trim().max(200).default(""),
+  phone: z.string().trim().min(3).max(20),
+  lat: z.number().min(26).max(31),
+  lng: z.number().min(80).max(89),
+  admin_name: z.string().trim().min(2).max(120),
+  email: z.email().max(200).transform((e) => e.toLowerCase()),
+  admin_phone: mobile.nullish(),
+  password: z.string().min(10).max(200),
+});
+const Campaign = z.object({
+  title: z.string().trim().min(3).max(120),
+  message_ne: z.string().trim().min(3).max(460),
+  message_en: z.string().trim().max(460).default(""),
+  audience: z.enum(["without_app", "verified_without_app", "unverified", "pending_verification", "all_non_verified"]),
+  area_ids: z.array(id).min(1).max(200).nullable(),
+  voice_id: id.nullable(),
+  sms: z.boolean(),
+  call: z.boolean(),
+});
 const HelpChange = z.object({
   status: z.enum(["on_the_way", "delivered", "cancelled"]), organisation_id: id.nullish(), qty: z.number().int().min(1).max(1000).nullish(),
   handled_by: z.string().trim().max(120).nullish(), give_again: z.boolean().default(false),
@@ -34,8 +63,9 @@ const HelpChange = z.object({
 const ITEMS = ["food", "water", "shelter", "medicine"] as const;
 
 type WithId = { Params: { id: string } };
-const adminOf = async (req: FastifyRequest): Promise<Staff> => {
-  const staff = await staffOf(req);
+type WithDoc = { Params: { id: string; side: string } };
+const adminOf = async (req: FastifyRequest): Promise<WardStaff> => {
+  const staff = await wardStaffOf(req);
   if (staff.role !== "admin") throw new AppError(403, "ADMIN_ONLY");
   return staff;
 };
@@ -43,34 +73,85 @@ const adminOf = async (req: FastifyRequest): Promise<Staff> => {
 export async function wardRoutes(app: FastifyInstance) {
   app.addContentTypeParser("audio/wav", { parseAs: "buffer", bodyLimit: 4 * 1024 * 1024 }, (_req, body, done) => done(null, body));
 
+  // ---------- ward self-registration (reviewed by municipality super admin) ----------
+  app.post("/register", { config: { rateLimit: { max: 10, timeWindow: "30 minutes", keyGenerator: addressOf } } }, async (req, reply) => {
+    const b = WardRegister.parse(req.body);
+    const password_hash = await hashPassword(b.password);
+    const created = await sql.begin(async (tx) => {
+      const [emailTaken] = await tx`select 1 from staff where email = ${b.email}`;
+      if (emailTaken) throw new AppError(409, "EMAIL_TAKEN");
+      const [numberTaken] = await tx`
+        select 1 from wards
+         where lower(municipality) = lower(${b.municipality}) and ward_number = ${b.ward_number}
+           and status <> 'rejected'`;
+      if (numberTaken) throw new AppError(409, "WARD_NUMBER_TAKEN");
+
+      const [ward] = await tx<{ id: string }[]>`
+        insert into wards (ward_number, municipality, name_ne, name_en, office_address, phone, lat, lng, status, contact_name, contact_email)
+        values (${b.ward_number}, ${b.municipality}, ${b.name_ne}, ${b.name_en}, ${b.office_address}, ${b.phone}, ${b.lat}, ${b.lng}, 'pending', ${b.admin_name}, ${b.email})
+        returning id`;
+      await tx`
+        insert into staff (ward_id, name, email, phone, password_hash, role)
+        values (${ward.id}, ${b.admin_name}, ${b.email}, ${b.admin_phone ?? null}, ${password_hash}, 'admin')`;
+      await audit(tx, ward.id, null, "ward_registered", { ward_number: b.ward_number, municipality: b.municipality, email: b.email });
+      await announce({ type: "admin_changed", what: "wards" }, tx);
+      return ward;
+    });
+    reply.status(201);
+    return { ok: true, id: created.id, status: "pending" };
+  });
+
   // ---------- sign in ----------
   app.post("/login", { config: { rateLimit: { max: 10, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req, reply) => {
     const b = z.object({ email: z.string().max(200), password: z.string().max(200) }).parse(req.body);
-    const [staff] = await sql<{ id: string; password_hash: string }[]>`select id, password_hash from staff where email = ${b.email.trim().toLowerCase()}`;
+    const [staff] = await sql<{ id: string; password_hash: string; role: string; ward_status: string | null; review_note: string | null }[]>`
+      select s.id, s.password_hash, s.role, w.status as ward_status, w.review_note
+        from staff s left join wards w on w.id = s.ward_id
+       where s.email = ${b.email.trim().toLowerCase()}`;
     if (!(await checkPassword(b.password, staff?.password_hash))) throw new AppError(401, "WRONG_LOGIN");
+    if (staff.role !== "super_admin") {
+      if (staff.ward_status === "pending") throw new AppError(403, "WARD_PENDING");
+      if (staff.ward_status === "rejected") throw new AppError(403, "WARD_REJECTED", staff.review_note ? { note: staff.review_note } : undefined);
+      if (staff.ward_status === "suspended") throw new AppError(403, "WARD_SUSPENDED", staff.review_note ? { note: staff.review_note } : undefined);
+    }
     await startSession(reply, staff.id);
-    return { ok: true };
+    return { ok: true, role: staff.role };
   });
   app.post("/logout", async (req, reply) => { await endSession(req, reply); return { ok: true }; });
   app.get("/me", async (req) => {
     const staff = await staffOf(req);
-    const [ward] = await sql`select id, name_ne, name_en, phone, lat, lng, rain_watch_mm from wards where id = ${staff.ward_id}`;
-    const areas = await sql`select id, name_ne, name_en, lat, lng, flood_risk from areas where ward_id = ${staff.ward_id} order by name_en`;
-    const { ward_id: _w, ...me } = staff;
-    return { me, ward, areas, connected, public_url: config.publicUrl, app_ready: !!(config.apkUrl || config.apkPath) };
+    const { ward_id, ...me } = staff;
+    if (staff.role === "super_admin" || !ward_id) {
+      return { me, ward: null, municipality: config.municipality, areas: [], connected, public_url: config.publicUrl, app_ready: !!(config.apkUrl || config.apkPath) };
+    }
+    const [ward] = await sql`
+      select id, ward_number, municipality, name_ne, name_en, office_address, phone, lat, lng, rain_watch_mm, status
+        from wards where id = ${ward_id}`;
+    const areas = await sql`select id, name_ne, name_en, lat, lng, flood_risk from areas where ward_id = ${ward_id} order by name_en`;
+    return { me, ward, municipality: ward?.municipality ?? config.municipality, areas, connected, public_url: config.publicUrl, app_ready: !!(config.apkUrl || config.apkPath) };
   });
   app.get("/live", {
     websocket: true,
     preValidation: async (req) => { (req as unknown as { staff: Staff }).staff = await staffOf(req); },
-  }, (ws, req) => addDashboard(ws, (req as unknown as { staff: Staff }).staff.ward_id));
+  }, (ws, req) => {
+    const staff = (req as unknown as { staff: Staff }).staff;
+    addDashboard(ws, staff.ward_id, staff.role === "super_admin");
+  });
 
   // ---------- overview ----------
   app.get("/overview", async (req) => {
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     const [ward] = await sql`select risk_level, risk, risk_at, forecast, forecast_at from wards where id = ${ward_id}`;
     const [people] = await sql`
       select count(*)::int as people, coalesce(sum(members), 0)::int as members, count(*) filter (where sample)::int as sample,
-             count(*) filter (where exists (select 1 from devices d where d.person_id = p.id))::int as with_app from people p where ward_id = ${ward_id}`;
+             count(*) filter (where exists (select 1 from devices d where d.person_id = p.id))::int as with_app,
+             count(*) filter (where verification_status = 'verified')::int as verified,
+             count(*) filter (where verification_status = 'pending')::int as pending_verification,
+             count(*) filter (where verification_status = 'rejected')::int as rejected,
+             count(*) filter (where verification_status = 'verified' and exists (select 1 from devices d where d.person_id = p.id))::int as verified_with_app,
+             count(*) filter (where verification_status = 'verified' and not exists (select 1 from devices d where d.person_id = p.id))::int as verified_without_app,
+             count(*) filter (where not exists (select 1 from devices d where d.person_id = p.id))::int as without_app
+        from people p where ward_id = ${ward_id}`;
     const [help] = await sql`
       select count(*) filter (where status = 'new')::int as new, count(*) filter (where status = 'new' and kind in ('rescue','medical'))::int as urgent,
              count(*) filter (where status in ('on_the_way','delivered'))::int as moving, count(*) filter (where status = 'received')::int as received
@@ -88,9 +169,9 @@ export async function wardRoutes(app: FastifyInstance) {
       from alerts a left join recipients r on r.alert_id = a.id
      where a.ward_id = ${ward_id} ${only ? sql`and a.id = ${only}` : sql``} group by a.id order by a.created_at desc limit ${limit}`;
 
-  app.get("/alerts", async (req) => ({ alerts: await alertList((await staffOf(req)).ward_id, 100) }));
+  app.get("/alerts", async (req) => ({ alerts: await alertList((await wardStaffOf(req)).ward_id, 100) }));
   app.get<WithId>("/alerts/:id", async (req) => {
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     const [alert] = await alertList(ward_id, 1, id.parse(req.params.id));
     if (!alert) throw notFound();
     // People who need help first, then those who have not answered.
@@ -103,19 +184,19 @@ export async function wardRoutes(app: FastifyInstance) {
     return { alert, people };
   });
   app.post("/alerts/preview", async (req) => {
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     return preview(ward_id, z.object({ area_ids: z.array(id).nullable() }).parse(req.body).area_ids);
   });
   app.post("/alerts", async (req, reply) => {
-    const staff = await staffOf(req);
+    const staff = await wardStaffOf(req);
     reply.status(201);
     return sendAlert(staff, Alert.parse(req.body));
   });
-  app.post<WithId>("/alerts/:id/cancel", async (req) => { await cancelAlert(await staffOf(req), id.parse(req.params.id)); return { ok: true }; });
+  app.post<WithId>("/alerts/:id/cancel", async (req) => { await cancelAlert(await wardStaffOf(req), id.parse(req.params.id)); return { ok: true }; });
   app.post<WithId>("/alerts/:id/remind", async (req) =>
-    remind(await staffOf(req), id.parse(req.params.id), z.object({ channel: z.enum(["sms", "call"]) }).parse(req.body).channel));
+    remind(await wardStaffOf(req), id.parse(req.params.id), z.object({ channel: z.enum(["sms", "call"]) }).parse(req.body).channel));
   app.post("/voice", async (req, reply) => {
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     const wav = req.body;
     if (!Buffer.isBuffer(wav) || wav.length < 1000 || wav.toString("latin1", 0, 4) !== "RIFF") throw new AppError(400, "BAD_RECORDING");
     const [voice] = await sql<{ id: string }[]>`insert into voices (ward_id, wav) values (${ward_id}, ${wav}) returning id`;
@@ -129,7 +210,7 @@ export async function wardRoutes(app: FastifyInstance) {
            coalesce(s.measured_at < now() - interval '3 hours', true) as old
       from ward_stations x join stations s on s.id = x.station_id where x.ward_id = ${ward_id} order by s.kind desc, s.name`;
   app.get("/rivers", async (req) => {
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     const [ward] = await sql`select risk_level, risk, risk_at, forecast, forecast_at from wards where id = ${ward_id}`;
     const readings = await sql`
       select r.station_id, r.measured_at as at, r.value from readings r join ward_stations x on x.station_id = r.station_id
@@ -137,13 +218,13 @@ export async function wardRoutes(app: FastifyInstance) {
     return { ward, stations: await stationsOf(ward_id), readings };
   });
   app.post("/rivers/refresh", { config: { rateLimit: { max: 6, timeWindow: "10 minutes" } } }, async (req) => {
-    await staffOf(req);
+    await wardStaffOf(req);
     await addJob("rivers", {});
     await addJob("forecast", {});
     return { ok: true };
   });
   app.get("/stations", async (req) => { // to choose from, nearest first
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     const { q } = z.object({ q: z.string().max(60).default("") }).parse(req.query);
     return { stations: await sql`
       select s.id, s.kind, s.name, s.basin, s.value, s.measured_at, exists (select 1 from ward_stations x where x.ward_id = w.id and x.station_id = s.id) as chosen,
@@ -164,7 +245,7 @@ export async function wardRoutes(app: FastifyInstance) {
 
   // ---------- help requests ----------
   app.get("/help", async (req) => {
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     const requests = await sql`
       select h.id, h.kind, h.people_count, h.note, h.lat, h.lng, h.accuracy, h.place_at, h.status, h.qty, h.handled_by, h.not_received, h.created_at, h.updated_at, h.organisation_id,
              p.name, p.phone, p.special, p.members, ar.name_ne as area_ne, ar.name_en as area_en, (select name from organisations o where o.id = h.organisation_id) as organisation
@@ -175,7 +256,7 @@ export async function wardRoutes(app: FastifyInstance) {
     return { requests, organisations: await stockOf(ward_id) };
   });
   app.post("/help", async (req, reply) => { // for a family that called or came to the office
-    const staff = await staffOf(req);
+    const staff = await wardStaffOf(req);
     const b = z.object({ person_id: id, kind: z.enum(["rescue", "medical", ...ITEMS]), people_count: z.number().int().min(1).max(200), note: z.string().trim().max(500).default("") }).parse(req.body);
     const [person] = await sql`select 1 from people where id = ${b.person_id} and ward_id = ${staff.ward_id}`;
     if (!person) throw notFound();
@@ -185,7 +266,7 @@ export async function wardRoutes(app: FastifyInstance) {
     return { ok: true };
   });
   app.patch<WithId>("/help/:id", async (req) => {
-    const staff = await staffOf(req);
+    const staff = await wardStaffOf(req);
     const b = HelpChange.parse(req.body);
     await sql.begin(async (tx) => {
       const [h] = await tx<{ id: string; person_id: string; kind: string; status: string; organisation_id: string | null; qty: number | null }[]>`
@@ -235,7 +316,7 @@ export async function wardRoutes(app: FastifyInstance) {
     return o;
   });
   app.put<WithId>("/organisations/:id/stock", async (req) => {
-    const staff = await staffOf(req);
+    const staff = await wardStaffOf(req);
     const b = z.object({ item: z.enum(ITEMS), qty: z.number().int().min(0).max(100_000) }).parse(req.body);
     const done = await sql`
       insert into stock (organisation_id, item, qty) select id, ${b.item}, ${b.qty} from organisations where id = ${id.parse(req.params.id)} and ward_id = ${staff.ward_id}
@@ -246,25 +327,135 @@ export async function wardRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // ---------- people ----------
+  // ---------- people & resident verification ----------
   app.get("/people", async (req) => {
-    const { ward_id } = await staffOf(req);
-    const q = z.object({ q: z.string().max(60).default(""), area: id.optional(), app: z.enum(["yes", "no"]).optional() }).parse(req.query);
+    const { ward_id } = await wardStaffOf(req);
+    const q = z.object({
+      q: z.string().max(60).default(""),
+      area: id.optional(),
+      app: z.enum(["yes", "no"]).optional(),
+      verification: z.enum(["unverified", "pending", "verified", "rejected"]).optional(),
+    }).parse(req.query);
     const like = `%${q.q.replace(/[%_\\]/g, "\\$&")}%`;
     return { people: await sql`
-      select p.id, p.name, p.phone, p.phone_verified, p.members, p.special, p.sample, p.area_id, p.created_at, a.name_ne as area_ne, a.name_en as area_en, d.last_seen_at, d.id is not null as with_app
-        from people p left join areas a on a.id = p.area_id left join lateral (select id, last_seen_at from devices where person_id = p.id order by last_seen_at desc limit 1) d on true
-       where p.ward_id = ${ward_id} and (p.name ilike ${like} or p.phone like ${like}) ${q.area ? sql`and p.area_id = ${q.area}` : sql``}
-         ${q.app ? (q.app === "yes" ? sql`and d.id is not null` : sql`and d.id is null`) : sql``} order by p.name limit 500` };
+      select p.id, p.name, p.phone, p.phone_verified, p.members, p.special, p.sample, p.area_id, p.created_at,
+             p.verification_status, p.id_type, p.id_number, p.address_note, p.verification_note, p.verified_at, p.source,
+             a.name_ne as area_ne, a.name_en as area_en, d.last_seen_at, d.id is not null as with_app,
+             exists (select 1 from identity_documents idc where idc.person_id = p.id and idc.side = 'front') as has_front_doc,
+             exists (select 1 from identity_documents idc where idc.person_id = p.id and idc.side = 'back') as has_back_doc
+        from people p
+        left join areas a on a.id = p.area_id
+        left join lateral (select id, last_seen_at from devices where person_id = p.id order by last_seen_at desc limit 1) d on true
+       where p.ward_id = ${ward_id}
+         and (p.name ilike ${like} or p.phone like ${like} or coalesce(p.id_number, '') ilike ${like})
+         ${q.area ? sql`and p.area_id = ${q.area}` : sql``}
+         ${q.app ? (q.app === "yes" ? sql`and d.id is not null` : sql`and d.id is null`) : sql``}
+         ${q.verification ? sql`and p.verification_status = ${q.verification}` : sql``}
+       order by case p.verification_status when 'pending' then 0 when 'verified' then 1 when 'unverified' then 2 else 3 end, p.name
+       limit 500` };
+  });
+  app.get<WithDoc>("/people/:id/documents/:side", async (req, reply) => {
+    const staff = await wardStaffOf(req);
+    const personId = id.parse(req.params.id);
+    const side = z.enum(["front", "back"]).parse(req.params.side);
+    const [doc] = await sql<{ mime: string; data: Buffer }[]>`
+      select mime, data from identity_documents where person_id = ${personId} and ward_id = ${staff.ward_id} and side = ${side}`;
+    if (!doc) throw notFound();
+    await audit(sql, staff.ward_id, staff.id, "document_viewed", { person_id: personId, side });
+    return reply
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Disposition", `inline; filename="${side}"`)
+      .type(doc.mime)
+      .send(doc.data);
+  });
+  app.post<WithId>("/people/:id/verify", async (req) => {
+    const staff = await wardStaffOf(req);
+    const personId = id.parse(req.params.id);
+    const b = z.object({
+      action: z.enum(["verify", "reject"]),
+      note: z.string().trim().max(400).default(""),
+      area_id: id.nullish(),
+      delete_documents: z.boolean().default(false),
+    }).parse(req.body);
+    const nextStatus = b.action === "verify" ? "verified" : "rejected";
+    await sql.begin(async (tx) => {
+      const [p] = await tx<{ id: string; phone: string; name: string; sample: boolean }[]>`
+        select id, phone, name, sample from people where id = ${personId} and ward_id = ${staff.ward_id} for update`;
+      if (!p) throw notFound();
+      if (b.area_id) {
+        const [a] = await tx`select 1 from areas where id = ${b.area_id} and ward_id = ${staff.ward_id}`;
+        if (!a) throw notFound();
+      }
+      await tx`
+        update people
+           set verification_status = ${nextStatus},
+               verification_note = ${b.note || null},
+               verified_by = ${staff.id},
+               verified_at = now()
+               ${b.area_id !== undefined ? sql`, area_id = ${b.area_id}` : sql``}
+         where id = ${personId}`;
+      if (b.delete_documents) {
+        await tx`delete from identity_documents where person_id = ${personId} and ward_id = ${staff.ward_id}`;
+      }
+      await audit(tx, staff.ward_id, staff.id, b.action === "verify" ? "person_verified" : "person_rejected", {
+        person_id: personId, note: b.note || undefined, deleted_docs: b.delete_documents,
+      });
+      await announce({ type: "changed", ward_id: staff.ward_id, what: "people" }, tx);
+      await announce({ type: "person", person_id: personId }, tx);
+    });
+    if (config.sms) {
+      const [p] = await sql<{ phone: string; sample: boolean }[]>`select phone, sample from people where id = ${personId}`;
+      if (p && !p.sample) {
+        const msg = b.action === "verify"
+          ? "Suniyo: तपाईंको वडा दर्ता प्रमाणित भयो। अब बाढी सूचना र मद्दत सेवा सक्रिय छ।"
+          : `Suniyo: तपाईंको वडा दर्ता अस्वीकृत भयो।${b.note ? ` कारण: ${b.note}` : ""}`;
+        await sendSms(p.phone, msg.slice(0, 320)).catch(() => {});
+      }
+    }
+    return { ok: true, verification_status: nextStatus };
+  });
+  app.delete<WithId>("/people/:id/documents", async (req) => {
+    const staff = await wardStaffOf(req);
+    const personId = id.parse(req.params.id);
+    const done = await sql`delete from identity_documents where person_id = ${personId} and ward_id = ${staff.ward_id}`;
+    if (!done.count) throw notFound();
+    await audit(sql, staff.ward_id, staff.id, "document_deleted", { person_id: personId });
+    await announce({ type: "changed", ward_id: staff.ward_id, what: "people" });
+    return { ok: true };
+  });
+  app.post<WithId>("/people/:id/link-code", async (req) => {
+    const staff = await wardStaffOf(req);
+    const personId = id.parse(req.params.id);
+    const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+    const [p] = await sql<{ phone: string }[]>`
+      select phone from people where id = ${personId} and ward_id = ${staff.ward_id}`;
+    if (!p) throw notFound();
+    await sql`update people set link_code_hash = ${sha(p.phone + code)} where id = ${personId}`;
+    await audit(sql, staff.ward_id, staff.id, "link_code_issued", { person_id: personId });
+    return { link_code: code };
+  });
+  app.post<WithId>("/people/:id/sms", { config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {
+    const staff = await wardStaffOf(req);
+    const personId = id.parse(req.params.id);
+    const b = z.object({ text: z.string().trim().min(3).max(460) }).parse(req.body);
+    const [p] = await sql<{ phone: string; sample: boolean }[]>`select phone, sample from people where id = ${personId} and ward_id = ${staff.ward_id}`;
+    if (!p) throw notFound();
+    if (p.sample) return { ok: true, sample: true };
+    if (!(await sendSms(p.phone, b.text))) throw new AppError(409, "SMS_NOT_CONNECTED");
+    await audit(sql, staff.ward_id, staff.id, "direct_sms_sent", { person_id: personId });
+    return { ok: true };
   });
   app.post("/people", async (req, reply) => { // one person or a whole list, for homes without a smartphone
-    const staff = await staffOf(req);
+    const staff = await wardStaffOf(req);
     const { people } = z.object({ people: z.array(Person).min(1).max(5000) }).parse(req.body);
     const rows = [...new Map(people.map((p) => [p.phone, p])).values()];
     const added = await sql`
-      insert into people (ward_id, area_id, name, phone, members, special)
-      select ${staff.ward_id}, a.id, r.name, r.phone, r.members, array(select jsonb_array_elements_text(r.special))
-        from jsonb_to_recordset(${sql.json(rows as never)}) as r(name text, phone text, area_id uuid, members int, special jsonb)
+      insert into people (ward_id, area_id, name, phone, members, special, verification_status, verified_by, verified_at, source)
+      select ${staff.ward_id}, a.id, r.name, r.phone, r.members, array(select jsonb_array_elements_text(r.special)),
+             r.verification_status, case when r.verification_status = 'verified' then ${staff.id}::uuid else null end,
+             case when r.verification_status = 'verified' then now() else null end, 'ward_office'
+        from jsonb_to_recordset(${sql.json(rows as never)}) as r(name text, phone text, area_id uuid, members int, special jsonb, verification_status text)
         left join areas a on a.id = r.area_id and a.ward_id = ${staff.ward_id}
       on conflict (phone) do nothing`;
     await audit(sql, staff.ward_id, staff.id, "people_added", { added: added.count });
@@ -287,9 +478,86 @@ export async function wardRoutes(app: FastifyInstance) {
     return { removed: done.count };
   });
 
+  // ---------- outreach campaigns (SMS & phone calls for non-app / unverified residents) ----------
+  const campaignList = (ward_id: string, limit: number, only?: string) => sql`
+    select c.id, c.title, c.message_ne, c.message_en, c.audience, c.area_ids, c.voice_id is not null as has_voice,
+           c.sms, c.call, c.created_at, (select name from staff s where s.id = c.created_by) as sent_by,
+           (select count(distinct m.person_id)::int from campaign_messages m where m.campaign_id = c.id) as people,
+           (select json_object_agg(k, n) from (select channel || '_' || status as k, count(*)::int as n from campaign_messages m where m.campaign_id = c.id group by 1) x) as messages
+      from campaigns c
+     where c.ward_id = ${ward_id} ${only ? sql`and c.id = ${only}` : sql``}
+     order by c.created_at desc limit ${limit}`;
+
+  app.get("/campaigns", async (req) => {
+    const { ward_id } = await wardStaffOf(req);
+    const [stats] = await sql`
+      select count(*)::int as total,
+             count(*) filter (where p.verification_status = 'verified')::int as verified,
+             count(*) filter (where p.verification_status = 'pending')::int as pending_verification,
+             count(*) filter (where p.verification_status = 'unverified')::int as unverified,
+             count(*) filter (where exists (select 1 from devices d where d.person_id = p.id))::int as with_app,
+             count(*) filter (where p.verification_status = 'verified' and exists (select 1 from devices d where d.person_id = p.id))::int as verified_with_app,
+             count(*) filter (where p.verification_status = 'verified' and not exists (select 1 from devices d where d.person_id = p.id))::int as verified_without_app,
+             count(*) filter (where not exists (select 1 from devices d where d.person_id = p.id))::int as without_app
+        from people p where p.ward_id = ${ward_id}`;
+    return { stats, campaigns: await campaignList(ward_id, 50) };
+  });
+  app.post("/campaigns/preview", async (req) => {
+    const { ward_id } = await wardStaffOf(req);
+    const b = z.object({
+      audience: z.enum(["without_app", "verified_without_app", "unverified", "pending_verification", "all_non_verified"]),
+      area_ids: z.array(id).nullable(),
+    }).parse(req.body);
+    return previewCampaign(ward_id, b.audience, b.area_ids);
+  });
+  app.post("/campaigns", async (req, reply) => {
+    const staff = await wardStaffOf(req);
+    reply.status(201);
+    return sendCampaign(staff, Campaign.parse(req.body));
+  });
+  app.get("/campaigns/targets", async (req) => {
+    const { ward_id } = await wardStaffOf(req);
+    const q = z.object({
+      audience: z.enum(["without_app", "verified_without_app", "unverified", "pending_verification", "all_non_verified"]).default("without_app"),
+    }).parse(req.query);
+    const filter = {
+      without_app: sql`not exists (select 1 from devices d where d.person_id = p.id)`,
+      verified_without_app: sql`p.verification_status = 'verified' and not exists (select 1 from devices d where d.person_id = p.id)`,
+      unverified: sql`p.verification_status = 'unverified'`,
+      pending_verification: sql`p.verification_status = 'pending'`,
+      all_non_verified: sql`(p.verification_status <> 'verified' or not exists (select 1 from devices d where d.person_id = p.id))`,
+    }[q.audience];
+    return {
+      targets: await sql`
+        select p.id, p.name, p.phone, p.members, p.sample, p.verification_status,
+               a.name_ne as area_ne, a.name_en as area_en,
+               exists (select 1 from devices d where d.person_id = p.id) as with_app
+          from people p left join areas a on a.id = p.area_id
+         where p.ward_id = ${ward_id} and ${filter}
+         order by p.sample, p.name limit 2000`,
+    };
+  });
+  app.get<WithId>("/campaigns/:id", async (req) => {
+    const { ward_id } = await wardStaffOf(req);
+    const [campaign] = await campaignList(ward_id, 1, id.parse(req.params.id));
+    if (!campaign) throw notFound();
+    const recipients = await sql`
+      select p.id, p.name, p.phone, p.members, p.sample, p.verification_status,
+             a.name_ne as area_ne, a.name_en as area_en,
+             exists (select 1 from devices d where d.person_id = p.id) as with_app,
+             json_object_agg(m.channel, m.status) as messages
+        from campaign_messages m
+        join people p on p.id = m.person_id
+        left join areas a on a.id = p.area_id
+       where m.campaign_id = ${campaign.id}
+       group by p.id, a.name_ne, a.name_en
+       order by p.sample, p.name limit 2000`;
+    return { campaign, recipients };
+  });
+
   // ---------- settings ----------
   app.get("/settings", async (req) => {
-    const { ward_id } = await staffOf(req);
+    const { ward_id } = await wardStaffOf(req);
     return {
       shelters: await sql`select id, name_ne, name_en, lat, lng, capacity from shelters where ward_id = ${ward_id} order by name_en`,
       contacts: await sql`select id, name_ne, name_en, phone, sort from contacts where ward_id = ${ward_id} order by sort, name_en`,
@@ -299,8 +567,16 @@ export async function wardRoutes(app: FastifyInstance) {
   });
   app.patch("/ward", async (req) => {
     const staff = await adminOf(req);
-    const b = z.object({ name_ne: name, name_en: name, phone: z.string().trim().max(20).nullable(), lat: z.number().min(26).max(31), lng: z.number().min(80).max(89), rain_watch_mm: z.number().int().min(10).max(500) }).parse(req.body);
-    await sql`update wards set name_ne = ${b.name_ne}, name_en = ${b.name_en}, phone = ${b.phone}, lat = ${b.lat}, lng = ${b.lng}, rain_watch_mm = ${b.rain_watch_mm} where id = ${staff.ward_id}`;
+    const b = z.object({
+      name_ne: name, name_en: name, office_address: z.string().trim().max(200).default(""),
+      phone: z.string().trim().max(20).nullable(), lat: z.number().min(26).max(31), lng: z.number().min(80).max(89),
+      rain_watch_mm: z.number().int().min(10).max(500),
+    }).parse(req.body);
+    await sql`
+      update wards
+         set name_ne = ${b.name_ne}, name_en = ${b.name_en}, office_address = ${b.office_address},
+             phone = ${b.phone}, lat = ${b.lat}, lng = ${b.lng}, rain_watch_mm = ${b.rain_watch_mm}
+       where id = ${staff.ward_id}`;
     await audit(sql, staff.ward_id, staff.id, "ward_changed", b);
     await addJob("forecast", {});
     return { ok: true };

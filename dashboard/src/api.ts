@@ -4,12 +4,45 @@ export type Reach = "none" | "without_app" | "everyone";
 export type Kind = "rescue" | "medical" | "food" | "water" | "shelter" | "medicine";
 export type Special = "child" | "elderly" | "pregnant" | "disability" | "illness";
 export type HelpStatus = "new" | "on_the_way" | "delivered" | "received" | "cancelled";
+export type StaffRole = "super_admin" | "admin" | "officer";
+export type WardStatus = "pending" | "approved" | "rejected" | "suspended";
+export type VerificationStatus = "unverified" | "pending" | "verified" | "rejected";
+export type IdType = "citizenship" | "nid";
+export type Audience = "without_app" | "verified_without_app" | "unverified" | "pending_verification" | "all_non_verified";
+
 export interface Named { name_ne: string; name_en: string }
 export interface Area extends Named { id: string; lat: number | null; lng: number | null; flood_risk: "low" | "medium" | "high" }
+export interface WardInfo extends Named {
+  id: string; ward_number: number | null; municipality: string; office_address: string;
+  phone: string | null; lat: number; lng: number; rain_watch_mm: number; status: WardStatus;
+}
 export interface Me {
-  me: { id: string; name: string; email: string; role: "admin" | "officer" };
-  ward: Named & { id: string; phone: string | null; lat: number; lng: number; rain_watch_mm: number };
-  areas: Area[]; connected: { sms: boolean; call: boolean; push: boolean }; public_url: string; app_ready: boolean;
+  me: { id: string; name: string; email: string; role: StaffRole };
+  ward: WardInfo | null;
+  municipality: string;
+  areas: Area[];
+  connected: { sms: boolean; call: boolean; push: boolean };
+  public_url: string;
+  app_ready: boolean;
+}
+export interface WardSummary extends Named {
+  id: string; ward_number: number | null; municipality: string; phone: string | null; office_address: string;
+  lat: number; lng: number; status: WardStatus; risk_level: Risk;
+  contact_name: string | null; contact_email: string | null; review_note: string | null;
+  reviewed_at: string | null; created_at: string;
+  staff_count: number; areas_count: number; people_count: number; members_count: number;
+  verified_count: number; pending_people_count: number; app_users_count: number;
+  verified_app_users_count: number; active_alerts_count: number; open_help_count: number;
+}
+export interface AdminOverview {
+  municipality: string;
+  wards: { total: number; pending: number; approved: number; rejected: number; suspended: number };
+  people: {
+    total: number; members: number; verified: number; pending_verification: number; rejected: number;
+    with_app: number; verified_with_app: number; without_app: number;
+  };
+  activity: { active_alerts: number; open_help: number; urgent_help: number; campaigns: number };
+  list: WardSummary[];
 }
 export type Reason = { code: string; station?: string; value?: number; limit?: number; hours?: number; mm?: number; times?: number; day?: string };
 export interface WardRisk {
@@ -36,7 +69,30 @@ export interface HelpRequest {
 export interface Organisation { id: string; name: string; stock: Partial<Record<Kind, number>> }
 export interface Person {
   id: string; name: string; phone: string; phone_verified: boolean; members: number; special: Special[]; sample: boolean; area_id: string | null;
-  area_ne: string | null; area_en: string | null; last_seen_at: string | null; with_app: boolean;
+  area_ne: string | null; area_en: string | null; last_seen_at: string | null; with_app: boolean; created_at: string;
+  verification_status: VerificationStatus; id_type: IdType | null; id_number: string | null;
+  address_note: string; verification_note: string | null; verified_at: string | null;
+  source: "app" | "web" | "ward_office"; has_front_doc: boolean; has_back_doc: boolean;
+}
+export interface CampaignStats {
+  total: number; verified: number; pending_verification: number; unverified: number;
+  with_app: number; verified_with_app: number; verified_without_app: number; without_app: number;
+}
+export interface Campaign {
+  id: string; title: string; message_ne: string; message_en: string; audience: Audience; area_ids: string[] | null;
+  has_voice: boolean; sms: boolean; call: boolean; created_at: string; sent_by: string | null;
+  people: number; messages: Record<string, number> | null;
+}
+export interface CampaignRecipient {
+  id: string; name: string; phone: string; members: number; sample: boolean; verification_status: VerificationStatus;
+  area_ne: string | null; area_en: string | null; with_app: boolean; messages?: { sms?: string; call?: string } | null;
+}
+export interface PublicWard extends Named {
+  id: string; ward_number: number | null; municipality: string; lat: number; lng: number;
+  areas: (Named & { id: string })[];
+}
+export interface PublicConfig {
+  municipality: string; verify_phone: boolean; app_ready: boolean; app_url: string; wards: PublicWard[];
 }
 
 export class ApiError extends Error {
@@ -44,9 +100,9 @@ export class ApiError extends Error {
   body: Record<string, unknown>;
   constructor(code: string, body: Record<string, unknown>) { super(code); this.code = code; this.body = body; }
 }
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(base: string, method: string, path: string, body?: unknown): Promise<T> {
   const raw = body instanceof Blob;
-  const res = await fetch(`/api/ward${path}`, {
+  const res = await fetch(`${base}${path}`, {
     method, body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
     headers: body === undefined ? {} : { "Content-Type": raw ? "audio/wav" : "application/json" },
   });
@@ -54,10 +110,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (!res.ok) throw new ApiError(answer.code ?? "SERVER_ERROR", answer);
   return answer as T;
 }
-export const api = {
-  get: <T,>(path: string) => request<T>("GET", path),
-  post: <T = { ok: true }>(path: string, body: unknown = {}) => request<T>("POST", path, body),
-  put: <T = { ok: true }>(path: string, body: unknown) => request<T>("PUT", path, body),
-  patch: <T = { ok: true }>(path: string, body: unknown) => request<T>("PATCH", path, body),
-  remove: <T = { ok: true }>(path: string) => request<T>("DELETE", path),
-};
+function client(base: string) {
+  return {
+    get: <T,>(path: string) => request<T>(base, "GET", path),
+    post: <T = { ok: true }>(path: string, body: unknown = {}) => request<T>(base, "POST", path, body),
+    put: <T = { ok: true }>(path: string, body: unknown) => request<T>(base, "PUT", path, body),
+    patch: <T = { ok: true }>(path: string, body: unknown) => request<T>(base, "PATCH", path, body),
+    remove: <T = { ok: true }>(path: string) => request<T>(base, "DELETE", path),
+  };
+}
+export const api = client("/api/ward");
+export const adminApi = client("/api/admin");
+export const publicApi = client("/api/public");

@@ -23,8 +23,10 @@ export async function checkPassword(password: string, stored: string = NOBODY) {
   return timingSafeEqual(hash, await derive(password, salt, 32, COST)) && stored !== NOBODY;
 }
 
-// ---------- ward dashboard: a session cookie ----------
-export interface Staff { id: string; ward_id: string; name: string; email: string; role: "admin" | "officer" }
+// ---------- ward & municipality dashboard: a session cookie ----------
+export type StaffRole = "super_admin" | "admin" | "officer";
+export interface Staff { id: string; ward_id: string | null; name: string; email: string; role: StaffRole }
+export interface WardStaff extends Staff { ward_id: string; role: "admin" | "officer" }
 const COOKIE = "suniyo_ward";
 const DAYS = 14;
 
@@ -42,10 +44,25 @@ export async function endSession(req: FastifyRequest, reply: FastifyReply) {
 }
 export async function staffOf(req: FastifyRequest): Promise<Staff> {
   const token = req.cookies[COOKIE];
-  const [staff] = token ? await sql<Staff[]>`
-    select s.id, s.ward_id, s.name, s.email, s.role from staff_sessions x join staff s on s.id = x.staff_id
+  const [staff] = token ? await sql<(Staff & { ward_status: string | null })[]>`
+    select s.id, s.ward_id, s.name, s.email, s.role, w.status as ward_status
+      from staff_sessions x
+      join staff s on s.id = x.staff_id
+      left join wards w on w.id = s.ward_id
      where x.token_hash = ${sha(token)} and x.expires_at > now()` : [];
   if (!staff) throw new AppError(401, "SIGN_IN");
+  if (staff.role !== "super_admin" && staff.ward_status !== "approved") throw new AppError(401, "SIGN_IN");
+  const { ward_status: _s, ...clean } = staff;
+  return clean;
+}
+export async function wardStaffOf(req: FastifyRequest): Promise<WardStaff> {
+  const staff = await staffOf(req);
+  if (staff.role === "super_admin" || !staff.ward_id) throw new AppError(403, "WARD_ONLY");
+  return staff as WardStaff;
+}
+export async function superAdminOf(req: FastifyRequest): Promise<Staff> {
+  const staff = await staffOf(req);
+  if (staff.role !== "super_admin") throw new AppError(403, "SUPER_ADMIN_ONLY");
   return staff;
 }
 
