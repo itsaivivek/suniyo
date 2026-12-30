@@ -242,6 +242,36 @@ test("a call answer that Twilio did not sign is refused, and the background queu
   assert.equal((await phone(p.token, "GET", "/home")).status, 401);
 });
 
+test("the super admin login follows the settings, and a password changed on the dashboard stays", async () => {
+  const { config } = await import("../src/config.ts");
+  const { checkPassword, hashPassword } = await import("../src/auth.ts");
+  // Not through /login: that allows only 10 tries.
+  const login = async (email: string, password: string) => checkPassword(password, (await sql`select password_hash from staff where email = ${email}`)[0]?.password_hash);
+  const first = { ...config.superAdmin! };
+  await sql`update staff set settings_hash = null, password_hash = 'x.x' where role = 'super_admin'`; // made by an older version, with a wrong password
+  await firstStart();
+  assert.equal(await login(first.email, first.password), true);
+
+  await sql`update staff set password_hash = ${await hashPassword("changed-on-dashboard")} where role = 'super_admin'`;
+  await firstStart();
+  assert.equal(await login(first.email, "changed-on-dashboard"), true);
+
+  config.superAdmin!.password = "@";
+  await firstStart();
+  assert.equal(await login(first.email, "@"), false);
+
+  Object.assign(config.superAdmin!, { email: "new@test.np", password: "@#with#signs-1" });
+  await firstStart();
+  assert.equal(await login("new@test.np", "@#with#signs-1"), true);
+  assert.equal(await login(first.email, "changed-on-dashboard"), false);
+  assert.equal((await sql`select 1 from staff where role = 'super_admin'`).length, 1);
+
+  Object.assign(config.superAdmin!, first);
+  await firstStart();
+  const back = await fetch(`${base}/api/ward/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(first) });
+  superCookie = back.headers.get("set-cookie")!.split(";")[0];
+});
+
 test("municipality super admin approves, rejects and suspends registered wards", async () => {
   assert.equal((await call("GET", "/api/admin/overview", { cookie })).status, 403);
   assert.equal((await call("GET", "/api/ward/overview", { cookie: superCookie })).status, 403);
