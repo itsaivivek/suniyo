@@ -215,7 +215,7 @@ To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/rel
 |---|---|---|
 | Vivek Bhatt | [@itsaivivek](https://github.com/itsaivivek) | er.vivek.contact@gmail.com |
 | Tekendra Bhandari | [@tekendraa7](https://github.com/tekendraa7) | tekendraa67@gmail.com |
-| Kishor Bhatt | [@kishor324](https://github.com/kishor324) | kishorbhatt154@gmail.com |
+| Kishor Bhatt | [@kishor324](https://github.com/kishor324) | kishorbhatt157@gmail.com |
 
 ## Data sources
 
@@ -233,7 +233,7 @@ The hackathon allows AI tools and asks teams to name them. We built Suniyo toget
 
 | Tool | What we used it for |
 |---|---|
-| **[Claude](https://claude.com/claude-code)** (Claude Code, by Anthropic) | **Guided code generation:** much of the code of the app, the server and the dashboard was written by Claude from our instructions. **Debugging and fixing errors:** for example the municipality login, merge conflicts and the update button. **Testing:** writing and running the automatic tests, and trying the app on an emulator. **Writing:** this README, the pitch slides and the demo video. |
+| **[Claude](https://claude.com/claude-code)** (Claude Code, by Anthropic) | Claude helped us build the app, server and dashboard, fix bugs, test the app and write this README, pitch slides and demo video. |
 | **Google Antigravity** | The first version of the municipality admin, ward registration, resident verification and campaigns. |
 
 The idea, the choice of the problem, the decisions about how it should work and the checking of the result are ours, and so is the responsibility for it.
