@@ -26,7 +26,9 @@ const env = z.object({
   MUNICIPALITY_NAME: z.preprocess(blank, z.string().default("Municipality")),
   SAMPLE_DATA: z.preprocess((v) => v === "true", z.boolean()),
   ROLE: z.preprocess(blank, z.enum(["all", "web", "worker"]).default("all")),
-  SMS_PROVIDER: z.preprocess(blank, z.enum(["sparrow", "twilio"]).optional()),
+  SMS_PROVIDER: z.preprocess(blank, z.enum(["textbee", "sparrow", "twilio"]).optional()),
+  TEXTBEE_API_KEY: text, TEXTBEE_URL: z.preprocess(blank, z.url().default("https://api.textbee.dev")).transform((u) => u.replace(/\/+$/, "")),
+  VERIFY_PHONE: z.preprocess((v) => (blank(v) === undefined ? undefined : blank(v) === "true"), z.boolean().optional()),
   SPARROW_TOKEN: text, SPARROW_FROM: text,
   TWILIO_ACCOUNT_SID: text, TWILIO_AUTH_TOKEN: text, TWILIO_FROM: text,
   FIREBASE_SERVICE_ACCOUNT: text, FIREBASE_API_KEY: text, FIREBASE_APP_ID: text, FIREBASE_SENDER_ID: text,
@@ -49,6 +51,11 @@ function firebase() {
   };
 }
 
+// A textbee key alone is enough: nobody has to name the provider as well.
+const sms = env.TEXTBEE_API_KEY && (env.SMS_PROVIDER ?? "textbee") === "textbee" ? ({ kind: "textbee", key: env.TEXTBEE_API_KEY, url: env.TEXTBEE_URL } as const)
+  : env.SMS_PROVIDER === "sparrow" && sparrow ? ({ kind: "sparrow", ...sparrow } as const)
+  : env.SMS_PROVIDER === "twilio" && twilio ? ({ kind: "twilio", ...twilio } as const) : null;
+
 const superEmail = env.SUPER_ADMIN_EMAIL ?? env.ADMIN_EMAIL;
 const superPassword = env.SUPER_ADMIN_PASSWORD ?? env.ADMIN_PASSWORD;
 
@@ -63,8 +70,10 @@ export const config = {
   sampleData: env.SAMPLE_DATA,
   web: env.ROLE !== "worker",
   worker: env.ROLE !== "web",
-  sms: env.SMS_PROVIDER === "sparrow" && sparrow ? ({ kind: "sparrow", ...sparrow } as const)
-    : env.SMS_PROVIDER === "twilio" && twilio ? ({ kind: "twilio", ...twilio } as const) : null,
+  sms,
+  // Must a new account prove its number with a code by SMS? Not through one phone, unless it is asked for: with that phone
+  // off, or its free SMS used up, nobody could join. Without a code the ward office checks the person, as before.
+  verifyPhone: !!sms && (env.VERIFY_PHONE ?? sms.kind !== "textbee"),
   // A call needs a public address, because Twilio asks this server what to say.
   call: twilio && env.PUBLIC_URL.startsWith("https://") ? twilio : null,
   firebase: firebase(),

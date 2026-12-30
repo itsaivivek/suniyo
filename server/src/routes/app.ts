@@ -9,7 +9,7 @@ import { addPhone, alertColumns, announce, markDelivered } from "../live.ts";
 import { ITEM_WORDS, tellStaff } from "../notices.ts";
 import { nearestPlace, placeNames, wardAt } from "../places.ts";
 import { normalPhone } from "../phone.ts";
-import { connected, sendSms } from "../senders.ts";
+import { sendSms } from "../senders.ts";
 import { latestVersion } from "../version.ts";
 
 const id = z.uuid();
@@ -78,7 +78,7 @@ const perAddress = (max: number) => ({ config: { rateLimit: { max, timeWindow: "
 
 export async function appRoutes(app: FastifyInstance) {
   app.get("/config", async () => ({
-    verify_phone: connected.sms,
+    verify_phone: config.verifyPhone,
     firebase: config.firebase?.client ?? null,
     wards: await sql`
       select w.id, w.ward_number, w.municipality, w.name_ne, w.name_en, w.lat, w.lng,
@@ -90,7 +90,7 @@ export async function appRoutes(app: FastifyInstance) {
   app.get("/version", async () => ({ latest: await latestVersion() }));
 
   app.post("/register/code", { config: { rateLimit: { max: 60, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req) => {
-    if (!connected.sms) throw new AppError(409, "SMS_NOT_CONNECTED");
+    if (!config.verifyPhone) throw new AppError(409, "SMS_NOT_CONNECTED");
     const body = z.object({ phone }).parse(req.body);
     const code = newCode();
     const saved = await sql`
@@ -107,7 +107,7 @@ export async function appRoutes(app: FastifyInstance) {
     const [approvedWard] = await sql`select 1 from wards where id = ${b.ward_id} and status = 'approved'`;
     if (!approvedWard) throw notFound();
     await checkArea(b.ward_id, b.area_id);
-    if (connected.sms) {
+    if (config.verifyPhone) {
       const [row] = await sql<{ right: boolean }[]>`
         update phone_codes set tries = tries + 1 where phone = ${b.phone} and expires_at > now() and tries < 5
         returning code_hash = ${sha(b.phone + (b.code ?? ""))} as right`;
@@ -121,7 +121,7 @@ export async function appRoutes(app: FastifyInstance) {
       const [account] = existing ? await tx`select 1 from people where id = ${existing.id} and password_hash is not null` : [];
       if (account) throw new AppError(409, "PHONE_ALREADY_REGISTERED"); // has a password: sign in with it
       let matchedLink = false;
-      if (existing && !connected.sms && (existing.verification_status === "verified" || existing.verification_status === "pending")) {
+      if (existing && !config.verifyPhone && (existing.verification_status === "verified" || existing.verification_status === "pending")) {
         // Claiming an ID-verified or pending web registration without SMS requires the one-time link code.
         if (b.link_code && existing.link_code_hash && sha(b.phone + b.link_code.trim()).equals(existing.link_code_hash)) {
           matchedLink = true;
@@ -129,7 +129,7 @@ export async function appRoutes(app: FastifyInstance) {
           throw new AppError(409, "PHONE_ALREADY_REGISTERED");
         }
       }
-      const verifiedByProof = connected.sms || matchedLink;
+      const verifiedByProof = config.verifyPhone || matchedLink;
       const switched = existing ? existing.ward_id !== b.ward_id : false;
       const [person] = existing
         ? await tx<{ id: string }[]>`
@@ -142,7 +142,7 @@ export async function appRoutes(app: FastifyInstance) {
            returning id`
         : await tx<{ id: string }[]>`
           insert into people (ward_id, area_id, name, phone, phone_verified, members, special, language, source)
-          values (${b.ward_id}, ${b.area_id}, ${b.name}, ${b.phone}, ${connected.sms}, ${b.members}, ${b.special}, ${b.language}, 'app')
+          values (${b.ward_id}, ${b.area_id}, ${b.name}, ${b.phone}, ${config.verifyPhone}, ${b.members}, ${b.special}, ${b.language}, 'app')
           returning id`;
       if (switched && existing) {
         await tx`delete from identity_documents where person_id = ${existing.id}`;
@@ -176,7 +176,7 @@ export async function appRoutes(app: FastifyInstance) {
     if (before?.password_hash) throw new AppError(409, "HAS_ACCOUNT");
     if (b.email && (await sql`select 1 from people where email = ${b.email} and phone <> ${b.phone}`).length) throw new AppError(409, "EMAIL_TAKEN");
     let proved = false;
-    if (connected.sms) {
+    if (config.verifyPhone) {
       if (!(await useSmsCode(b.phone, b.code))) throw new AppError(400, "WRONG_CODE");
       proved = true;
     } else if (before && (before.verification_status === "verified" || before.verification_status === "pending")) {
@@ -224,7 +224,7 @@ export async function appRoutes(app: FastifyInstance) {
   app.post("/password/reset", perAddress(20), async (req) => {
     const b = z.object({ phone, code: z.string().trim().length(6), password, ...phoneInfo }).parse(req.body);
     const [p] = await sql<{ id: string; phone: string; history_since: Date | null }[]>`select id, phone, history_since from people where phone = ${b.phone}`;
-    if (!((connected.sms && await useSmsCode(b.phone, b.code)) || (p && await useLinkCode(p, b.code))) || !p) throw new AppError(400, "WRONG_CODE");
+    if (!((config.verifyPhone && await useSmsCode(b.phone, b.code)) || (p && await useLinkCode(p, b.code))) || !p) throw new AppError(400, "WRONG_CODE");
     const password_hash = await hashPassword(b.password);
     return { token: await sql.begin(async (tx) => {
       await tx`update people set password_hash = ${password_hash}, phone_verified = true, history_since = coalesce(history_since, now()) where id = ${p.id}`;

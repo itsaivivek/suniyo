@@ -10,11 +10,12 @@ interface Jobs {
   campaign_sms: { campaign_id: string };
   campaign_call: { campaign_id: string };
   escalate: { alert_id: string; channel: "sms" | "call" };
+  sms_results: object;
   rivers: object;
   forecast: object;
   cleanup: object;
 }
-const NAMES: (keyof Jobs)[] = ["push", "sms", "call", "campaign_sms", "campaign_call", "escalate", "rivers", "forecast", "cleanup"];
+const NAMES: (keyof Jobs)[] = ["push", "sms", "call", "campaign_sms", "campaign_call", "escalate", "sms_results", "rivers", "forecast", "cleanup"];
 let boss: PgBoss | undefined;
 
 export async function addJob<K extends keyof Jobs>(name: K, data: Jobs[K], afterSeconds = 0) {
@@ -29,7 +30,7 @@ export async function startJobs() {
   for (const name of NAMES) await boss.createQueue(name, { notify: true, retryLimit: 3, retryDelay: 5, retryBackoff: true, expireInSeconds: 900 });
   if (!config.worker) return;
 
-  const { pushJob, messageJob, escalateJob } = await import("./alerts.ts");
+  const { pushJob, messageJob, escalateJob, smsResultsJob } = await import("./alerts.ts");
   const { campaignMessageJob } = await import("./campaigns.ts");
   const { refreshAll, refreshForecasts, assessWards } = await import("./rivers.ts");
   const work = async <K extends keyof Jobs>(name: K, run: (data: Jobs[K]) => Promise<void>) => {
@@ -41,6 +42,7 @@ export async function startJobs() {
   await work("campaign_sms", (d) => campaignMessageJob("sms", d));
   await work("campaign_call", (d) => campaignMessageJob("call", d));
   await work("escalate", escalateJob);
+  await work("sms_results", smsResultsJob);
   await work("rivers", refreshAll);
   await work("forecast", async () => { await refreshForecasts(); await assessWards(); });
   await work("cleanup", async () => {
@@ -50,6 +52,7 @@ export async function startJobs() {
     await sql`delete from verify_links where expires_at < now()`;
     await sql`delete from voices v where created_at < now() - interval '1 day' and not exists (select 1 from alerts a where a.voice_id = v.id) and not exists (select 1 from campaigns c where c.voice_id = v.id)`;
   });
+  if (config.sms?.kind === "textbee") await boss.schedule("sms_results", "* * * * *"); else await boss.unschedule("sms_results");
   await boss.schedule("rivers", "*/10 * * * *");
   await boss.schedule("forecast", "5 */3 * * *");
   await boss.schedule("cleanup", "30 3 * * *", null, { tz: "Asia/Kathmandu" });

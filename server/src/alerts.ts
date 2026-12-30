@@ -4,6 +4,7 @@ import { AppError, notFound } from "./errors.ts";
 import { addJob } from "./jobs.ts";
 import { announce } from "./live.ts";
 import { sendPush, sendSms, startCall } from "./senders.ts";
+import { resultOf } from "./textbee.ts";
 import type { WardStaff } from "./auth.ts";
 
 export type Reach = "none" | "without_app" | "everyone";
@@ -130,6 +131,7 @@ export async function pushJob({ alert_id }: { alert_id: string }) {
 
 const smsText = (a: Running) => `${a.practice ? "अभ्यास: " : ""}${a.title_ne}। ${a.body_ne}`.slice(0, 460);
 
+// Homes without the app come first: for them the SMS is the only way, and a phone can send only so many.
 // Several workers can share this: each takes its own rows. If one crashed while sending, its rows are taken again
 // after 5 minutes: hearing a warning twice is better than not hearing it.
 export async function messageJob(channel: Channel, { alert_id }: { alert_id: string }) {
@@ -139,18 +141,38 @@ export async function messageJob(channel: Channel, { alert_id }: { alert_id: str
     const batch = await sql<{ id: string; phone: string }[]>`
       update messages m set status = 'sending', updated_at = now() from people p
        where p.id = m.person_id and m.id in (select id from messages where alert_id = ${alert_id} and channel = ${channel}
-               and (status = 'queued' or (status = 'sending' and updated_at < now() - interval '5 minutes')) order by created_at limit 50 for update skip locked)
+               and (status = 'queued' or (status = 'sending' and updated_at < now() - interval '5 minutes'))
+               order by exists (select 1 from devices d where d.person_id = messages.person_id), created_at limit 50 for update skip locked)
       returning m.id, p.phone`;
     if (!batch.length) return;
     await each(batch, channel === "sms" ? 10 : 5, async (m) => {
       try {
         const sent = channel === "sms" ? await sendSms(m.phone, smsText(alert)) : await startCall(m.phone, m.id);
-        await sql`update messages set status = ${sent ? "sent" : "not_connected"}, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
+        await sql`update messages set status = ${!sent ? "not_connected" : sent.waiting ? "handed" : "sent"}, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
       } catch (e) {
         await sql`update messages set status = 'failed', error = ${(e as Error).message.slice(0, 200)}, updated_at = now() where id = ${m.id}`;
       }
     });
+    if (channel === "sms" && config.sms?.kind === "textbee") await addJob("sms_results", {}, 12);
     await announce({ type: "changed", ward_id: alert.ward_id, what: "alerts" });
+  }
+}
+
+// The phone that sends the SMS reports back. Asked 12 seconds after sending and then every minute, for one day.
+export async function smsResultsJob() {
+  if (config.sms?.kind !== "textbee") return;
+  for (const [table, what, parent, key] of [["messages", "alerts", "alerts", "alert_id"], ["campaign_messages", "campaigns", "campaigns", "campaign_id"]] as const) {
+    const rows = await sql<{ id: string; provider_id: string; ward_id: string }[]>`
+      select m.id, m.provider_id, x.ward_id from ${sql(table)} m join ${sql(parent)} x on x.id = m.${sql(key)}
+       where m.status = 'handed' and m.provider_id is not null and m.updated_at > now() - interval '1 day' order by m.updated_at limit 200`;
+    const wards = new Set<string>();
+    await each(rows, 5, async (m) => {
+      const result = await resultOf(m.provider_id).catch((e) => { console.warn("textbee:", (e as Error).message); return "handed" as const; });
+      if (result === "handed") return;
+      await sql`update ${sql(table)} set status = ${result}, error = ${result === "failed" ? "SMS_PHONE_PROBLEM" : null}, updated_at = now() where id = ${m.id} and status = 'handed'`;
+      wards.add(m.ward_id);
+    });
+    for (const ward_id of wards) await announce({ type: "changed", ward_id, what });
   }
 }
 
