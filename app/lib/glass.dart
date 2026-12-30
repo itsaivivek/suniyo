@@ -1,8 +1,8 @@
-import 'dart:math';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'scene.dart';
 import 'state.dart';
 
 /// Colours that work on glass in light and dark. The same as the ward's dashboard.
@@ -12,10 +12,11 @@ class Look {
   static Look of(BuildContext c) => Look._(Theme.of(c).brightness == Brightness.dark);
   Color get ink => dark ? const Color(0xFFEAF3F9) : const Color(0xFF10222E);
   Color get soft => dark ? const Color(0xFFA9BDCA) : const Color(0xFF3F5363);
-  Color get glass => dark ? const Color(0xA8182834) : const Color(0xB8FFFFFF);
-  Color get edge => dark ? const Color(0x33FFFFFF) : const Color(0xE0FFFFFF);
+  Color get glass => dark ? const Color(0xB80D1D29) : const Color(0xC4FFFFFF);
+  Color get edge => dark ? const Color(0x2EC7DCE6) : const Color(0xE6FFFFFF);
   Color get line => dark ? const Color(0x24FFFFFF) : const Color(0x1F10222E);
-  Color get field => dark ? const Color(0x990A161F) : const Color(0xCCFFFFFF);
+  Color get field => dark ? const Color(0xB3071219) : const Color(0xD9FFFFFF);
+  Color get sheet => dark ? const Color(0xFF0F202C) : const Color(0xFFF4F9FC);
   Color get accent => dark ? const Color(0xFF6CB8F2) : const Color(0xFF0A62AB);
   Color risk(String? level) => switch (level) {
     'danger' => dark ? const Color(0xFFFF8A80) : fill('danger'),
@@ -34,56 +35,6 @@ class Look {
 IconData riskIcon(String? level) => switch (level) {
   'danger' => Icons.crisis_alert_rounded, 'warning' => Icons.warning_amber_rounded, 'watch' => Icons.visibility_outlined, 'info' => Icons.info_outline_rounded, _ => Icons.check_circle_outline_rounded,
 };
-
-/// The river behind the glass. It rises once to the real level when the screen opens, then rests (saves battery).
-class RiverBackground extends StatelessWidget {
-  const RiverBackground({super.key, required this.level, required this.child});
-  final double level; // 0 dry, 1 danger level
-  final Widget child;
-  @override
-  Widget build(BuildContext context) {
-    final look = Look.of(context);
-    final still = MediaQuery.disableAnimationsOf(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: look.dark ? const [Color(0xFF0C1720), Color(0xFF122A38)] : const [Color(0xFFE9F3F8), Color(0xFFC6DFE9)]),
-      ),
-      child: Stack(fit: StackFit.expand, children: [
-        RepaintBoundary(
-          child: TweenAnimationBuilder(
-            tween: Tween(begin: 0.0, end: 0.1 + 0.6 * level.clamp(0, 1)),
-            duration: still ? Duration.zero : const Duration(milliseconds: 1400),
-            curve: Curves.easeOutCubic,
-            builder: (_, h, _) => CustomPaint(painter: _River(h, look.dark)),
-          ),
-        ),
-        child,
-      ]),
-    );
-  }
-}
-
-class _River extends CustomPainter {
-  _River(this.height, this.dark);
-  final double height;
-  final bool dark;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final top = size.height * (1 - height);
-    for (final (shift, up, strength) in [(0.0, 14.0, 0.5), (2.2, 0.0, 1.0)]) {
-      final path = Path()..moveTo(0, size.height);
-      for (var x = 0.0; x <= size.width + 8; x += 8) {
-        path.lineTo(x, top - up + 9 * sin(x / size.width * 2 * pi * 1.3 + shift + height * 9));
-      }
-      path..lineTo(size.width, size.height)..close();
-      final colors = dark ? const [Color(0xFF1F5F84), Color(0xFF123F5B)] : const [Color(0xFF6FB4D6), Color(0xFF3585B4)];
-      canvas.drawPath(path, Paint()..shader = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [for (final c in colors) c.withValues(alpha: strength)]).createShader(Rect.fromLTWH(0, top - 20, size.width, size.height - top + 20)));
-    }
-  }
-
-  @override
-  bool shouldRepaint(_River old) => old.height != height || old.dark != dark;
-}
 
 class Glass extends StatelessWidget {
   const Glass({super.key, required this.child, this.padding = const EdgeInsets.all(18), this.radius = 26, this.onTap, this.color});
@@ -179,6 +130,107 @@ class Heading extends StatelessWidget {
   final String text;
   @override
   Widget build(BuildContext context) => Padding(padding: const EdgeInsets.fromLTRB(6, 22, 6, 8), child: Text(text, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)));
+}
+
+/// Shows the newest answer and the chosen language, also on a page that was opened on top.
+class Live extends StatelessWidget {
+  const Live(this.builder, {super.key});
+  final WidgetBuilder builder;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: app, builder: (context, _) => builder(context));
+}
+
+/// A page on top of the tabs: title, back button, the same landscape.
+class SubPage extends StatelessWidget {
+  const SubPage({super.key, required this.title, required this.children});
+  final (String, String) title;
+  final List<Widget> Function(BuildContext) children;
+  @override
+  Widget build(BuildContext context) => Live((context) => Scaffold(
+    body: RiverBackground(level: 0, child: BackdropGroup(child: SafeArea(bottom: false, child: ListView(
+      padding: EdgeInsets.fromLTRB(16, 8, 16, 32 + MediaQuery.paddingOf(context).bottom), keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      children: [
+        Row(children: [
+          IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back_rounded), iconSize: 28, tooltip: app.t('पछाडि', 'Back')), const SizedBox(width: 4),
+          Expanded(child: Text(app.t(title.$1, title.$2), style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700))),
+        ]),
+        const SizedBox(height: 10), ...children(context),
+      ],
+    )))),
+  ));
+}
+void openSub(BuildContext context, Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+
+InputDecoration fieldLook(BuildContext context, String label, {String? hint, IconData? icon}) {
+  final look = Look.of(context);
+  OutlineInputBorder border(Color c, [double w = 1]) => OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: c, width: w));
+  return InputDecoration(labelText: label, helperText: hint, helperMaxLines: 3, prefixIcon: icon == null ? null : Icon(icon, color: look.accent), filled: true, fillColor: look.field, border: border(look.line), enabledBorder: border(look.line), focusedBorder: border(look.accent, 2), contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16));
+}
+
+class PasswordField extends StatefulWidget {
+  const PasswordField(this.controller, {super.key, required this.label, this.hint, this.fresh = false});
+  final TextEditingController controller;
+  final String label;
+  final String? hint;
+  final bool fresh; // a new password, not the one in use
+  @override
+  State<PasswordField> createState() => _PasswordFieldState();
+}
+
+class _PasswordFieldState extends State<PasswordField> {
+  bool hidden = true;
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: widget.controller, obscureText: hidden, autocorrect: false, enableSuggestions: false, autofillHints: [widget.fresh ? AutofillHints.newPassword : AutofillHints.password],
+    decoration: fieldLook(context, widget.label, hint: widget.hint, icon: Icons.lock_outline_rounded).copyWith(suffixIcon: IconButton(
+      onPressed: () => setState(() => hidden = !hidden), icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined), tooltip: hidden ? app.t('देखाउनुहोस्', 'Show') : app.t('लुकाउनुहोस्', 'Hide'))),
+  );
+}
+
+class ProblemText extends StatelessWidget {
+  const ProblemText(this.text, {super.key});
+  final String? text;
+  @override
+  Widget build(BuildContext context) => text == null ? const SizedBox() : Padding(padding: const EdgeInsets.only(top: 14), child: Semantics(liveRegion: true, child: Text(text!, style: TextStyle(color: Look.of(context).risk('danger'), fontWeight: FontWeight.w600))));
+}
+
+/// Two to four choices beside each other, like a switch.
+class Switcher extends StatelessWidget {
+  const Switcher({super.key, required this.value, required this.options, required this.onChanged});
+  final String value;
+  final List<(String, IconData?, String)> options;
+  final ValueChanged<String> onChanged;
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Container(
+      padding: const EdgeInsets.all(4), decoration: BoxDecoration(color: look.field, borderRadius: BorderRadius.circular(18), border: Border.all(color: look.line)),
+      child: Row(children: [for (final (id, icon, text) in options) Expanded(child: Semantics(
+        selected: id == value, button: true,
+        child: Material(
+          color: id == value ? Look.fill('info') : Colors.transparent, borderRadius: BorderRadius.circular(14), clipBehavior: Clip.antiAlias,
+          child: InkWell(onTap: () => onChanged(id), child: Padding(padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 4), child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            if (icon != null) ...[Icon(icon, size: 19, color: id == value ? Colors.white : look.ink), const SizedBox(width: 6)],
+            Flexible(child: Text(text, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: id == value ? Colors.white : look.ink))),
+          ]))),
+        ),
+      ))]),
+    );
+  }
+}
+
+class Counter extends StatelessWidget {
+  const Counter({super.key, required this.text, required this.value, required this.least, required this.most, required this.onChanged});
+  final String text;
+  final int value, least, most;
+  final ValueChanged<int> onChanged;
+  @override
+  Widget build(BuildContext context) => Row(children: [
+    Expanded(child: Text(text, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16))),
+    IconButton.filledTonal(onPressed: value > least ? () => onChanged(value - 1) : null, icon: const Icon(Icons.remove), tooltip: app.t('घटाउनुहोस्', 'Less')),
+    SizedBox(width: 44, child: Text('$value', textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700))),
+    IconButton.filledTonal(onPressed: value < most ? () => onChanged(value + 1) : null, icon: const Icon(Icons.add), tooltip: app.t('बढाउनुहोस्', 'More')),
+  ]);
 }
 
 void tell(BuildContext context, String text) => ScaffoldMessenger.of(context)

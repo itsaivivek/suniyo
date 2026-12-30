@@ -318,6 +318,10 @@ test("an account: sign up anywhere in Nepal, sign in by phone or email, and nobo
   assert.equal((await call("GET", "/api/public/places", {})).body.length, 7);
   assert.equal((await call("GET", `/api/public/toles?municipality_id=${municipality_id}&ward_number=1`, {})).body.areas.length, 4);
 
+  const near = (await call("POST", "/api/app/nearest", {}, { lat: 27.7049, lng: 85.3073 })).body;
+  assert.deepEqual([near.district.name_en, near.municipality.name_en], ["Kathmandu", "Kathmandu"]);
+  assert.equal((await call("POST", "/api/app/nearest", {}, { lat: 51, lng: 0 })).status, 404);
+
   const me = person({ municipality_id, area_id: area("Purano Ghat"), email: "Ram@Test.np" });
   const made = await call("POST", "/api/app/signup", {}, me);
   assert.equal(made.status, 201);

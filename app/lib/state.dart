@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
@@ -20,16 +21,22 @@ class Problem implements Exception {
 /// Everything the screens show. One object, because every screen shows parts of the same answer.
 class AppState extends ChangeNotifier with WidgetsBindingObserver {
   String? server, token;
-  String language = 'ne', model = '', version = '';
+  String language = 'ne', theme = 'system', model = '', version = '';
   Json? home;
   Json? config; // wards to choose from, and whether a code is sent by SMS
   int build = 0, _later = 0; // the installed version code, and the one "Later" was pressed for
   Json? _latest;
+  List<Json>? places; // provinces, districts, municipalities of Nepal
+  Json? updating; // {state: download | allow | install | failed, done: 0..1}
+  Uint8List? photo;
+  String? _photoAt;
+  bool intro = false; // the first pages were seen
   bool ready = false, online = false, offline = false;
   Map<String, bool> permissions = const {'notifications': true, 'battery': true, 'lock_screen': true};
   List<Json> waitingHelp = [];
   final openAlert = ValueNotifier<String?>(null);
   final askConnect = ValueNotifier<String?>(null);
+  final openPage = ValueNotifier<String?>(null); // help or profile, from a notification
   Timer? _timer;
 
   String t(String ne, String en) => language == 'ne' ? ne : en;
@@ -49,6 +56,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     token = saved['token'] as String?;
     language = saved['language'] as String;
+    theme = saved['theme'] as String;
+    intro = saved['intro'] != null || saved['token'] != null;
     model = saved['model'] as String;
     version = saved['version'] as String;
     build = saved['build'] as int;
@@ -85,9 +94,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       case 'open':
         openAlert.value = e['id'] as String;
         refresh();
+      case 'page':
+        openPage.value = e['page'] as String;
+        refresh();
+      case 'update':
+        updating = e;
+        notifyListeners();
       case 'alert':
-        // While the app is on the screen Android only shows a small notification, so open the danger alert here.
-        if (e['level'] == 'danger' && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) openAlert.value = e['id'] as String;
+        // While the app is on the screen Android only shows a small notification, so open a loud alert here.
+        if ((e['level'] == 'danger' || e['level'] == 'warning') && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) openAlert.value = e['id'] as String;
         refresh();
       case 'connect':
         askConnect.value = e['server'] as String;
@@ -101,8 +116,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   // ---------- talking to the ward's server ----------
-  Future<dynamic> _call(String method, String path, [Json? body]) async {
-    final request = http.Request(method, Uri.parse('$server/api/app$path'));
+  /// [patient]: photos over a slow network, or a server that has to wake up first.
+  Future<dynamic> _call(String method, String path, {Json? body, bool patient = false, String base = 'app'}) async {
+    final request = http.Request(method, Uri.parse('$server/api/$base$path'));
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
@@ -110,7 +126,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
     final http.Response answer;
     try {
-      answer = await http.Response.fromStream(await request.send().timeout(const Duration(seconds: 15)));
+      answer = await http.Response.fromStream(await request.send().timeout(Duration(seconds: patient ? 75 : 15)));
     } on Exception {
       throw const Problem('NO_NETWORK');
     }
@@ -134,6 +150,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       home = await _call('GET', '/home') as Json;
       offline = false;
       await Native.save({'home': jsonEncode(home)});
+      unawaited(_loadPhoto());
     } on Problem catch (p) {
       offline = p.code == 'NO_NETWORK' || p.code == 'SERVER_ERROR';
       if (p.code == 'REGISTER') {
@@ -190,32 +207,115 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> askCode(String phone) => _call('POST', '/register/code', {'phone': phone});
-  Future<String> verifyLink() async => ((await _call('POST', '/verify-link')) as Json)['url'] as String;
-  Future<void> join(Json form) async {
-    final answer = await _call('POST', '/register', {...form, 'language': language, 'model': model, 'app_version': version}) as Json;
+  // ---------- account ----------
+  Future<void> loadPlaces() async {
+    places ??= ((await _call('GET', '/places', base: 'public', patient: true)) as List).cast<Json>();
+    if (config == null) await loadConfig();
+    notifyListeners();
+  }
+
+  Future<Json> toles(int municipality, int ward) async => await _call('GET', '/toles?municipality_id=$municipality&ward_number=$ward', base: 'public') as Json;
+  Future<Json> nearestPlace(Json at) async => await _call('POST', '/nearest', body: {'lat': at['lat'], 'lng': at['lng']}) as Json;
+  Future<void> askCode(String phone) => _call('POST', '/register/code', body: {'phone': phone});
+  Future<void> signUp(Json form) => _enter('/signup', {...form, 'language': language});
+  Future<void> signIn(String login, String password) => _enter('/login', {'login': login, 'password': password});
+  Future<void> resetPassword(String phone, String code, String password) => _enter('/password/reset', {'phone': phone, 'code': code, 'password': password});
+
+  Future<void> _enter(String path, Json form) async {
+    final answer = await _call('POST', path, body: {...form, 'model': model, 'app_version': version}, patient: true) as Json;
     token = answer['token'] as String;
     await Native.save({'server': server!, 'token': token!, 'language': language});
     await Native.start();
+    if (config == null) await loadConfig().catchError((Object _) {});
     final firebase = config?['firebase'];
     if (firebase != null) unawaited(Native.firebase(jsonEncode(firebase)));
     await refresh();
   }
 
+  Json get me => (home?['me'] as Json?) ?? const {};
+  Json get ward => (home?['ward'] as Json?) ?? const {};
+
+  /// The office of the ward uses Suniyo, so it can send alerts and help.
+  bool get wardJoined => (ward['status'] ?? 'approved') == 'approved';
+
+  /// "Rajapur 4, Purano Ghat"
+  String get address {
+    final m = (home?['place'] as Json?)?['municipality'];
+    final area = name(me, 'area'), tole = area.isNotEmpty ? area : '${me['tole'] ?? ''}';
+    return ['${m == null ? name(ward) : name(m)}${m == null || ward['ward_number'] == null ? '' : ' ${ward['ward_number']}'}', if (tole.isNotEmpty) tole].join(', ');
+  }
+
   Future<void> saveProfile(Json form) async {
-    await _call('PATCH', '/me', {...form, 'language': language});
+    await _call('PATCH', '/profile', body: form);
     await refresh();
+  }
+
+  Future<void> savePlace(Json place) async {
+    await _call('PUT', '/place', body: place);
+    await refresh();
+  }
+
+  Future<void> savePassword(String old, String next) async {
+    await _call('POST', '/password', body: {'old': old, 'new': next});
+    await refresh();
+  }
+
+  Future<void> sendKyc({required String type, required String number, required Uint8List front, Uint8List? back}) async {
+    Json image(Uint8List b) => {'mime': 'image/jpeg', 'data': base64Encode(b)};
+    await _call('POST', '/kyc', patient: true, body: {'id_type': type, 'id_number': number, 'consent': true, 'front': image(front), 'back': back == null ? null : image(back)});
+    await refresh();
+  }
+
+  Future<void> savePhoto(Uint8List jpeg) async {
+    await _call('PUT', '/photo', patient: true, body: {'data': base64Encode(jpeg)});
+    photo = jpeg;
+    notifyListeners();
+  }
+
+  Future<void> _loadPhoto() async {
+    final at = me['photo_at'] as String?;
+    if (at == _photoAt) return;
+    if (at == null) {
+      photo = null;
+    } else {
+      try {
+        final r = await http.get(Uri.parse('$server/api/app/photo'), headers: {'Authorization': 'Bearer $token'}).timeout(const Duration(seconds: 30));
+        if (r.statusCode != 200) return;
+        photo = r.bodyBytes;
+      } on Exception {
+        return; // next time
+      }
+    }
+    _photoAt = at;
+    notifyListeners();
   }
 
   Future<void> setLanguage(String l) async {
     language = l;
     notifyListeners();
     await Native.save({'language': l});
+    if (token != null) unawaited(saveProfile({'language': l}).catchError((Object _) {}));
+  }
+
+  Future<void> setTheme(String t) async {
+    theme = t;
+    notifyListeners();
+    await Native.save({'theme': t});
+  }
+
+  Future<void> introDone() async {
+    intro = true;
+    notifyListeners();
+    await Native.save({'intro': 'seen'});
   }
 
   Future<void> signOut() async {
     await Native.signOut();
     token = null;
+    home = null;
+    photo = null;
+    _photoAt = null;
+    waitingHelp = [];
     notifyListeners();
   }
 
@@ -279,9 +379,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       try {
         final at = h['place_at'] == null ? null : DateTime.now().difference(DateTime.parse(h['place_at'] as String)).inSeconds;
         _sending = h;
-        await _call('POST', '/help', {for (final k in ['id', 'kind', 'people_count', 'note', 'lat', 'lng', 'accuracy', 'alert_id']) k: h[k], 'place_age': at == null ? null : max(0, at)});
+        await _call('POST', '/help', body: {for (final k in ['id', 'kind', 'people_count', 'note', 'lat', 'lng', 'accuracy', 'alert_id']) k: h[k], 'place_age': at == null ? null : max(0, at)});
       } on Problem catch (p) {
-        if (p.code != 'CHECK_INPUT') rethrow; // keep it for later
+        if (p.code != 'CHECK_INPUT' && p.code != 'WARD_NOT_JOINED') rethrow; // keep it for later
       }
       waitingHelp = waitingHelp.where((x) => !identical(x, h)).toList(); // one that got its place meanwhile stays, and goes again
       await _keepWaiting();
@@ -290,7 +390,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _keepWaiting() => Native.save({'waiting_help': jsonEncode(waitingHelp)});
   Future<void> helpAnswer(String id, bool received) async {
-    await _call('POST', '/help/$id/received', {'received': received});
+    await _call('POST', '/help/$id/received', body: {'received': received});
+    await refresh();
+  }
+
+  Future<void> writeToWard(String id, String text) async {
+    await _call('POST', '/help/$id/messages', body: {'body': text});
     await refresh();
   }
 
@@ -303,9 +408,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     'NO_NETWORK' => t('इन्टरनेट वा सर्भरसँग सम्पर्क भएन। फेरि प्रयास गर्नुहोस्।', 'Could not reach the server. Check the internet and try again.'),
     'BAD_ADDRESS' => t('यो ठेगाना मिलेन।', 'This address is not right.'),
     'WRONG_CODE' => t('कोड मिलेन। फेरि हेर्नुहोस्।', 'The code is not right. Look again.'),
-    'PHONE_ALREADY_REGISTERED' => t('यो नम्बर पहिल्यै दर्ता छ। वेबमा पाउनुभएको 6 अंकको लिङ्क कोड हाल्नुहोस्।', 'This number is already registered. Enter the 6-digit link code from your web registration.'),
+    'PHONE_ALREADY_REGISTERED' => t('यो नम्बर वडामा दर्ता छ। वडा कार्यालयबाट 6 अंकको कोड लिएर हाल्नुहोस्।', 'The ward already knows this number. Ask the ward office for a 6-digit code.'),
+    'HAS_ACCOUNT' => t('यो नम्बरको खाता छ। लगइन गर्नुहोस्।', 'This number already has an account. Sign in.'),
+    'EMAIL_TAKEN' => t('यो इमेल अर्को खातामा छ।', 'This email is used by another account.'),
+    'WRONG_LOGIN' => t('नम्बर वा पासवर्ड मिलेन।', 'The number or password is not right.'),
+    'WARD_NOT_JOINED' => t('तपाईंको वडा अझै जोडिएको छैन। 100 वा 102 मा फोन गर्नुहोस्।', 'Your ward has not joined yet. Call 100 or 102.'),
+    'BAD_DOCUMENT' || 'DOCUMENT_TOO_LARGE' => t('फोटो मिलेन। फेरि खिच्नुहोस्।', 'The photo did not work. Take it again.'),
     'WAIT_A_MINUTE' || 'TOO_MANY' => t('एक मिनेटपछि फेरि गर्नुहोस्।', 'Wait a minute, then try again.'),
-    'CHECK_INPUT' => t('नाम र मोबाइल नम्बर फेरि हेर्नुहोस्।', 'Check the name and mobile number.'),
+    'CHECK_INPUT' => t('भरेको कुरा फेरि हेर्नुहोस्।', 'Check what you filled in.'),
     'ALREADY_CHANGED' => t('यो वडाले बदलिसक्यो।', 'The ward already changed this.'),
     _ => t('भएन। फेरि प्रयास गर्नुहोस्।', 'That did not work. Try again.'),
   };

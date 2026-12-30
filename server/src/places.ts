@@ -18,6 +18,15 @@ export function placeOf(municipality_id: number, ward_number: number) {
   const place = known.get(municipality_id), ward = place?.municipality.wards.find((w) => w[0] === ward_number);
   return place && ward ? { ...place, ward_number, lat: ward[1], lng: ward[2] } : null;
 }
+/** The ward whose middle is nearest. A good first guess, the person can correct it. */
+export function nearestPlace(lat: number, lng: number) {
+  let best = { far: Infinity, id: 0, ward: 0 };
+  for (const [id, { municipality }] of known) for (const [ward, a, b] of municipality.wards) {
+    const far = (a - lat) ** 2 + ((b - lng) * 0.88) ** 2;
+    if (far < best.far) best = { far, id, ward };
+  }
+  return best.far < 0.1 ? { ...placeNames(best.id)!, ward_number: best.ward } : null; // about 35 km: outside Nepal
+}
 export function placeNames(municipality_id: number | null) {
   const p = municipality_id === null ? undefined : known.get(municipality_id);
   const only = (x: Named) => ({ id: x.id, name_ne: x.name_ne, name_en: x.name_en });

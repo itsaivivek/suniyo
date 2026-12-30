@@ -7,7 +7,7 @@ import { decodeDocument, DocumentInput, normalIdNumber, saveDocuments } from "..
 import { addressOf, AppError, notFound } from "../errors.ts";
 import { addPhone, alertColumns, announce, markDelivered } from "../live.ts";
 import { ITEM_WORDS, tellStaff } from "../notices.ts";
-import { placeNames, wardAt } from "../places.ts";
+import { nearestPlace, placeNames, wardAt } from "../places.ts";
 import { normalPhone } from "../phone.ts";
 import { connected, sendSms } from "../senders.ts";
 import { latestVersion } from "../version.ts";
@@ -163,6 +163,12 @@ export async function appRoutes(app: FastifyInstance) {
   });
 
   // ---------- accounts ----------
+  app.post("/nearest", perAddress(60), async (req) => {
+    const b = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).parse(req.body);
+    const place = nearestPlace(b.lat, b.lng);
+    if (!place) throw notFound();
+    return place;
+  });
   app.post("/signup", perAddress(60), async (req, reply) => {
     const b = Signup.parse(req.body);
     const [before] = await sql<{ id: string; phone: string; password_hash: string | null; verification_status: string }[]>`

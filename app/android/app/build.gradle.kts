@@ -37,6 +37,8 @@ android {
     }
 
     buildTypes {
+        // A test build sits beside the real app on the phone and never touches its data.
+        debug { applicationIdSuffix = ".test"; signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug") }
         release { signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug") }
     }
 }

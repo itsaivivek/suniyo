@@ -162,7 +162,10 @@ object Siren {
         }.onFailure { Log.e("Suniyo", "Siren", it) }.getOrNull()
         // Full strength where the phone can choose one. Many phones cannot: there the long pulses make it strong.
         val strength = IntArray(pattern.size) { if (it % 2 == 1) 255 else 0 }
-        @Suppress("DEPRECATION") if (Build.VERSION.SDK_INT >= 26) vibrator(c).vibrate(VibrationEffect.createWaveform(pattern, strength, 0), alarm) else vibrator(c).vibrate(pattern, 0, alarm)
+        // A phone can have the vibration of alarms switched off but not that of calls, or the other way round.
+        // One it does not allow is ignored, and the one that is allowed goes on.
+        for (kind in listOf(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build(), alarm))
+            @Suppress("DEPRECATION") if (Build.VERSION.SDK_INT >= 26) vibrator(c).vibrate(VibrationEffect.createWaveform(pattern, strength, 0), kind) else vibrator(c).vibrate(pattern, 0, kind)
         main.postDelayed(end, seconds * 1000)
     }
     private fun silence() {

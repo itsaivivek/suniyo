@@ -22,25 +22,34 @@ void main() {
     calls.clear();
     TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('suniyo/native'), (call) async {
       calls.add(call);
-      return switch (call.method) { 'update' => offered, 'download' => true, _ => null };
+      return switch (call.method) { 'update' => offered, _ => null };
     });
-    app..language = 'en'..version = '1.2.0'..build = 2..offline = false..home = home();
+    app..language = 'en'..updating = null..version = '1.2.0'..build = 2..offline = false..home = home();
   });
   const title = 'A new version of the app is ready';
   Future<void> open(WidgetTester t) async {
     await app.askUpdate();
     await t.binding.setSurfaceSize(const Size(420, 1400));
-    await t.pumpWidget(MaterialApp(home: Scaffold(body: HomeTab(onHelp: () {}))));
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: HomeTab(onHelp: () {}, onMe: () {}))));
     await t.pump();
   }
 
-  testWidgets('a newer version is shown, and the button opens the download', (t) async {
+  testWidgets('a newer version is shown, and the button downloads it inside the app', (t) async {
     offered = version(3);
     await open(t);
     expect(find.text(title), findsOneWidget);
     expect(find.text('You have 1.2.0. The new one is 1.3.0.'), findsOneWidget);
     await t.tap(find.text('Update'));
     expect(calls.last.method, 'download');
+    app.updating = {'state': 'download', 'done': 0.42};
+    await t.pumpWidget(const SizedBox());
+    await open(t);
+    expect(find.text('Downloading… 42%'), findsOneWidget);
+    app.updating = {'state': 'allow'};
+    await t.pumpWidget(const SizedBox());
+    await open(t);
+    await t.tap(find.text('Give permission'));
+    expect(calls.last.method, 'allow_install');
   });
   testWidgets('the same version, an older one, or none shows nothing', (t) async {
     for (final o in [version(2), version(1), null]) {
@@ -64,7 +73,7 @@ void main() {
     await t.tap(find.text('Later'));
     await t.pump();
     expect(find.text(title), findsNothing);
-    expect(app.update, isNotNull); // still offered on the Info screen
+    expect(app.update, isNotNull); // still offered on the Me screen
     expect(calls.last.arguments, 3);
     offered = version(4);
     await open(t);
