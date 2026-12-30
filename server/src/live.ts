@@ -11,6 +11,7 @@ export type News =
   | { type: "notice"; id: string; person_id: string }
   | { type: "bell"; ward_id: string | null }                    // something new for the staff of a ward, or of the municipality
   | { type: "municipality" }                                    // service requests, supplies or readiness changed
+  | { type: "settings" }                                        // system-wide settings such as smsEnabled changed
   | { type: "changed"; ward_id: string; what: "alerts" | "help" | "people" | "risk" | "stock" | "campaigns" }
   | { type: "admin_changed"; what: "wards" | "people" | "alerts" | "help" };
 
@@ -67,6 +68,8 @@ async function onNews(news: News) {
     for (const d of dashboards) if (news.ward_id === null ? d.super_admin : d.ward_id === news.ward_id) say(d.ws, { type: "bell" });
   } else if (news.type === "municipality") {
     for (const d of dashboards) say(d.ws, { type: "changed", what: "municipality" });
+  } else if (news.type === "settings") {
+    for (const d of dashboards) say(d.ws, { type: "settings" });
   } else if (news.type === "admin_changed") {
     for (const d of dashboards) if (d.super_admin) say(d.ws, news);
   } else {

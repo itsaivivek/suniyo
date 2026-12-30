@@ -4,12 +4,14 @@ import { checkPassword, deviceOf, hashPassword, newCode, newToken, sha, useLinkC
 import { config } from "../config.ts";
 import { sql, type Sql } from "../db.ts";
 import { decodeDocument, DocumentInput, normalIdNumber, saveDocuments } from "../documents.ts";
-import { addressOf, AppError, notFound } from "../errors.ts";
+import { AppError, notFound } from "../errors.ts";
 import { addPhone, alertColumns, announce, markDelivered } from "../live.ts";
 import { ITEM_WORDS, tellStaff } from "../notices.ts";
 import { nearestPlace, placeNames, wardAt } from "../places.ts";
 import { normalPhone } from "../phone.ts";
+import { LIMITS } from "../rateLimit.ts";
 import { sendSms } from "../senders.ts";
+import { isSmsEnabled } from "../settings.ts";
 import { latestVersion } from "../version.ts";
 
 const id = z.uuid();
@@ -74,11 +76,10 @@ const joinAlerts = (tx: Sql, person_id: string, ward_id: string, area_id: string
   insert into recipients (alert_id, person_id) select a.id, ${person_id} from alerts a
    where a.ward_id = ${ward_id} and a.cancelled_at is null and a.expires_at > now() and (a.area_ids is null or ${area_id}::uuid = any(a.area_ids))
   on conflict do nothing`;
-const perAddress = (max: number) => ({ config: { rateLimit: { max, timeWindow: "10 minutes", keyGenerator: addressOf } } });
 
 export async function appRoutes(app: FastifyInstance) {
   app.get("/config", async () => ({
-    verify_phone: config.verifyPhone,
+    verify_phone: config.verifyPhone && await isSmsEnabled(),
     firebase: config.firebase?.client ?? null,
     wards: await sql`
       select w.id, w.ward_number, w.municipality, w.name_ne, w.name_en, w.lat, w.lng,
@@ -89,8 +90,9 @@ export async function appRoutes(app: FastifyInstance) {
   // The app compares this with itself and shows a notice. null: nothing to offer. The file itself is at /get/suniyo.apk.
   app.get("/version", async () => ({ latest: await latestVersion() }));
 
-  app.post("/register/code", { config: { rateLimit: { max: 60, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req) => {
+  app.post("/register/code", LIMITS.otp, async (req) => {
     if (!config.verifyPhone) throw new AppError(409, "SMS_NOT_CONNECTED");
+    if (!(await isSmsEnabled())) throw new AppError(409, "SMS_DISABLED");
     const body = z.object({ phone }).parse(req.body);
     const code = newCode();
     const saved = await sql`
@@ -102,7 +104,7 @@ export async function appRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.post("/register", { config: { rateLimit: { max: 200, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req, reply) => {
+  app.post("/register", LIMITS.appRegister, async (req, reply) => {
     const b = Register.parse(req.body);
     const [approvedWard] = await sql`select 1 from wards where id = ${b.ward_id} and status = 'approved'`;
     if (!approvedWard) throw notFound();
@@ -163,13 +165,13 @@ export async function appRoutes(app: FastifyInstance) {
   });
 
   // ---------- accounts ----------
-  app.post("/nearest", perAddress(60), async (req) => {
+  app.post("/nearest", LIMITS.nearestLookup, async (req) => {
     const b = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).parse(req.body);
     const place = nearestPlace(b.lat, b.lng);
     if (!place) throw notFound();
     return place;
   });
-  app.post("/signup", perAddress(60), async (req, reply) => {
+  app.post("/signup", LIMITS.appSignup, async (req, reply) => {
     const b = Signup.parse(req.body);
     const [before] = await sql<{ id: string; phone: string; password_hash: string | null; verification_status: string }[]>`
       select id, phone, password_hash, verification_status from people where phone = ${b.phone}`;
@@ -211,7 +213,7 @@ export async function appRoutes(app: FastifyInstance) {
     return { token };
   });
 
-  app.post("/login", perAddress(20), async (req) => {
+  app.post("/login", LIMITS.appLogin, async (req) => {
     const b = z.object({ login: z.string().trim().max(200), password: z.string().max(200), ...phoneInfo }).parse(req.body);
     const number = normalPhone(b.login);
     const [p] = await sql<{ id: string; password_hash: string | null; history_since: Date | null }[]>`
@@ -221,7 +223,7 @@ export async function appRoutes(app: FastifyInstance) {
   });
 
   // Forgotten: a code by SMS, or from the ward office when SMS is not connected.
-  app.post("/password/reset", perAddress(20), async (req) => {
+  app.post("/password/reset", LIMITS.passwordReset, async (req) => {
     const b = z.object({ phone, code: z.string().trim().length(6), password, ...phoneInfo }).parse(req.body);
     const [p] = await sql<{ id: string; phone: string; history_since: Date | null }[]>`select id, phone, history_since from people where phone = ${b.phone}`;
     if (!((config.verifyPhone && await useSmsCode(b.phone, b.code)) || (p && await useLinkCode(p, b.code))) || !p) throw new AppError(400, "WRONG_CODE");
@@ -232,7 +234,7 @@ export async function appRoutes(app: FastifyInstance) {
     }) };
   });
   // For somebody who joined with an older app, or who wants another one.
-  app.post("/password", { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req) => {
+  app.post("/password", LIMITS.passwordChange, async (req) => {
     const d = await deviceOf(req);
     const b = z.object({ old: z.string().max(200).default(""), new: password }).parse(req.body);
     const [p] = await sql<{ password_hash: string | null }[]>`select password_hash from people where id = ${d.person_id}`;
@@ -264,7 +266,7 @@ export async function appRoutes(app: FastifyInstance) {
     });
     return { ok: true };
   });
-  app.put("/photo", { config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {
+  app.put("/photo", LIMITS.upload, async (req) => {
     const d = await deviceOf(req);
     const { bytes } = decodeDocument({ mime: "image/jpeg", data: z.object({ data: z.string().min(16).max(700_000) }).parse(req.body).data });
     await sql`insert into person_photos (person_id, jpeg) values (${d.person_id}, ${bytes}) on conflict (person_id) do update set jpeg = excluded.jpeg, updated_at = now()`;
@@ -278,7 +280,7 @@ export async function appRoutes(app: FastifyInstance) {
     return reply.type("image/jpeg").send(photo.jpeg);
   });
   // KYC: citizenship or national ID. The ward office looks at it and decides.
-  app.post("/kyc", { bodyLimit: 12 * 1024 * 1024, config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req) => {
+  app.post("/kyc", { bodyLimit: 12 * 1024 * 1024, ...LIMITS.upload }, async (req) => {
     const d = await deviceOf(req);
     const b = Kyc.parse(req.body);
     const front = decodeDocument(b.front), back = b.back ? decodeDocument(b.back) : null;
@@ -357,7 +359,7 @@ export async function appRoutes(app: FastifyInstance) {
     await sql`update devices set push_token = ${token} where id = ${d.id}`;
     return { ok: true };
   });
-  app.post("/verify-link", { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req) => {
+  app.post("/verify-link", LIMITS.verifyLink, async (req) => {
     const d = await deviceOf(req);
     const token = newToken();
     const [{ expires_at }] = await sql<{ expires_at: Date }[]>`
@@ -397,7 +399,7 @@ export async function appRoutes(app: FastifyInstance) {
     return reply.type("audio/wav").send(voice.wav);
   });
 
-  app.post("/help", { config: { rateLimit: { max: 30, timeWindow: "10 minutes" } } }, async (req, reply) => {
+  app.post("/help", LIMITS.help, async (req, reply) => {
     const d = await deviceOf(req);
     const b = Help.parse(req.body);
     const [ward] = await sql<{ status: string }[]>`select status from wards where id = ${d.ward_id}`;
@@ -442,7 +444,7 @@ export async function appRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.post<{ Params: { id: string } }>("/help/:id/messages", { config: { rateLimit: { max: 30, timeWindow: "10 minutes" } } }, async (req, reply) => {
+  app.post<{ Params: { id: string } }>("/help/:id/messages", LIMITS.help, async (req, reply) => {
     const d = await deviceOf(req);
     const { body } = z.object({ body: z.string().trim().min(1).max(500) }).parse(req.body);
     const done = await sql`insert into help_messages (help_id, from_ward, body) select h.id, false, ${body} from help_requests h where h.id = ${id.parse(req.params.id)} and ${own(d)}`;

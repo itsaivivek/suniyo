@@ -1,11 +1,12 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { Ambulance, Check, Droplets, HardHat, HeartPulse, Layers, MoreHorizontal, Package, Pill, Sailboat, Send, ShieldPlus, Tent, TrafficCone, Utensils, type LucideIcon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Ambulance, Building2, Check, CheckCircle2, Clock, Droplets, HardHat, HeartPulse, Layers, LifeBuoy, MoreHorizontal, Package, Pill, Sailboat, Send, ShieldCheck, ShieldPlus, Shirt, Sparkles, Tent, TrafficCone, Utensils, type LucideIcon } from "lucide-react";
 import { useState } from "react";
-import { adminApi, api, type Service, type ServiceRequest, type ServiceStatus, type Supplies, type WardServiceRequest } from "../api.ts";
+import { adminApi, api, type CollectionsData, type Service, type ServiceRequest, type ServiceStatus, type Supplies, type SupplyItem, type WardServiceRequest } from "../api.ts";
 import { Button, Card, Empty, Field, Problem, Segments, Sheet, Wait } from "../ui.tsx";
-import { dayClock, SERVICE, SERVICE_STATUS, useWords, wardLabel } from "../words.tsx";
+import { dayClock, ITEM, SERVICE, SERVICE_STATUS, useWords, wardLabel } from "../words.tsx";
 
 const ICON: Record<Service, LucideIcon> = { rescue_team: ShieldPlus, medical_team: Ambulance, boat: Sailboat, food: Utensils, water: Droplets, shelter: Tent, medicine: Pill, blanket: Layers, equipment: HardHat, road: TrafficCone, other: MoreHorizontal };
+const SUPPLY_ICON: Record<SupplyItem, LucideIcon> = { food: Utensils, water: Droplets, shelter: Tent, medicine: Pill, blanket: Layers, clothes: Shirt, life_jacket: LifeBuoy, boat: Sailboat, hygiene: Sparkles };
 const GOODS: Service[] = ["boat", "food", "water", "shelter", "medicine", "blanket"]; // things the municipality keeps in its store
 const TONE: Record<ServiceStatus, string> = { new: "text-warning", accepted: "text-accent", sent: "text-accent", done: "text-safe", declined: "text-soft" };
 
@@ -27,18 +28,168 @@ function Line({ r, title, children }: { r: ServiceRequest; title?: string; child
   );
 }
 
-/** The ward asks its municipality. */
+/** The ward Municipality hub: collections received from the municipality, and service requests sent up. */
 export function Services() {
   const { t } = useWords();
+  const client = useQueryClient();
   const { data } = useQuery({ queryKey: ["services"], queryFn: () => api.get<{ requests: ServiceRequest[] }>("/services") });
+  const collections = useQuery({ queryKey: ["collections"], queryFn: () => api.get<CollectionsData>("/collections") });
+  const [filter, setFilter] = useState<"all" | "pending" | "received">("all");
   const [kind, setKind] = useState<Service | null>(null), [qty, setQty] = useState(""), [urgent, setUrgent] = useState(false), [note, setNote] = useState("");
-  const ask = useMutation({ mutationFn: () => api.post("/services", { kind, qty: qty ? Number(qty) : null, urgent, note }), onSuccess: () => { setKind(null); setQty(""); setUrgent(false); setNote(""); } });
-  const done = useMutation({ mutationFn: (id: string) => api.post(`/services/${id}/done`) });
-  if (!data) return <Wait />;
+  const ask = useMutation({ mutationFn: () => api.post("/services", { kind, qty: qty ? Number(qty) : null, urgent, note }), onSuccess: () => { setKind(null); setQty(""); setUrgent(false); setNote(""); void client.invalidateQueries({ queryKey: ["services"] }); } });
+  const done = useMutation({
+    mutationFn: (id: string) => api.post(`/services/${id}/done`),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["services"] });
+      void client.invalidateQueries({ queryKey: ["collections"] });
+      void client.invalidateQueries({ queryKey: ["overview"] });
+    },
+  });
+  const confirm = useMutation({
+    mutationFn: (moveId: string) => api.post(`/collections/${moveId}/receive`),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["collections"] });
+      void client.invalidateQueries({ queryKey: ["services"] });
+      void client.invalidateQueries({ queryKey: ["overview"] });
+    },
+  });
+  if (!data || !collections.data) return <Wait />;
+  const col = collections.data;
+  const pendingCount = col.collections.filter((c) => !c.received_at).length;
+  const receivedCount = col.collections.length - pendingCount;
+  const shown = col.collections.filter((c) => filter === "all" || (filter === "pending" ? !c.received_at : !!c.received_at));
+
   return (
     <div className="space-y-5">
-      <h1 className="px-1 text-2xl">{t("नगरपालिकासँग सेवा माग", "Ask the municipality")}</h1>
-      <Card title={t("वडालाई के चाहियो?", "What does the ward need?")}>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+        <div>
+          <h1 className="text-2xl">{t("नगरपालिका", "Municipality")}</h1>
+          <p className="text-sm text-soft">{t("नगरपालिकाबाट प्राप्त राहत सामान र वडाका सेवा मागहरू।", "Relief collections received from the municipality and requests sent by this ward.")}</p>
+        </div>
+      </div>
+
+      <section id="collections" className="glass rounded-3xl p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-lg"><Package size={20} className="text-accent" aria-hidden />{t("नगरपालिकाबाट प्राप्त सामान (Collections)", "Collections · Received from Municipality")}</h2>
+            <p className="text-sm text-soft">{t(`पठाउने: ${col.municipality}`, `Sender: ${col.municipality}`)}</p>
+          </div>
+          <Segments
+            label={t("फिल्टर", "Filter collections")}
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: "all", text: t(`सबै (${col.collections.length})`, `All (${col.collections.length})`) },
+              { value: "pending", text: t(`पुष्टि बाँकी (${pendingCount})`, `Pending (${pendingCount})`) },
+              { value: "received", text: t(`पाइयो (${receivedCount})`, `Received (${receivedCount})`) },
+            ]}
+          />
+        </div>
+
+        {col.totals.length > 0 && (
+          <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+            {col.totals.map((tot) => {
+              const Icon = SUPPLY_ICON[tot.item] ?? Package;
+              return (
+                <div key={tot.item} className="rounded-2xl border border-line bg-field p-3">
+                  <span className="flex items-center gap-1.5 text-xs text-soft"><Icon size={14} className="text-accent" aria-hidden />{t(...ITEM[tot.item])}</span>
+                  <b className="mt-0.5 block text-2xl tabular-nums">{tot.total}</b>
+                  <span className="text-xs text-soft tabular-nums">
+                    {tot.pending > 0
+                      ? <span className="font-semibold text-warning">{t(`${tot.pending} पुष्टि बाँकी`, `${tot.pending} pending`)}</span>
+                      : <span className="text-safe">{t("सबै पाइयो", "All confirmed")}</span>}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <Problem error={confirm.error} />
+        {shown.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[44rem] text-left text-sm">
+              <thead className="border-b border-line text-soft">
+                <tr>
+                  <th className="py-2 pr-3">{t("सामान", "Item")}</th>
+                  <th className="py-2 pr-3 text-right">{t("परिमाण", "Quantity")}</th>
+                  <th className="py-2 pr-3">{t("पठाइएको समय", "Dispatched")}</th>
+                  <th className="py-2 pr-3">{t("पठाउने नगरपालिका", "Sender Municipality")}</th>
+                  <th className="py-2 pr-3">{t("स्थिति", "Status")}</th>
+                  <th className="py-2 text-right">{t("पुष्टि", "Acknowledgment")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {shown.map((c) => {
+                  const Icon = SUPPLY_ICON[c.item] ?? Package;
+                  return (
+                    <tr key={c.id} className={c.received_at ? "" : "bg-accent/5"}>
+                      <td className="py-3 pr-3">
+                        <div className="flex items-center gap-2.5">
+                          <span className={`grid size-9 shrink-0 place-items-center rounded-xl text-white ${c.received_at ? "bg-fill-safe" : "bg-fill-accent"}`}>
+                            <Icon size={17} aria-hidden />
+                          </span>
+                          <div>
+                            <b className="block">{t(...ITEM[c.item])}</b>
+                            <span className="flex flex-wrap items-center gap-1.5 text-xs text-soft">
+                              {c.in_ward_stock
+                                ? <span className="inline-flex items-center gap-1 text-safe"><ShieldCheck size={12} />{t("वडा भण्डारमा थपियो", "Added to ward stock")}</span>
+                                : <span>{t("वडा उपकरण / सामग्री", "Ward resource")}</span>}
+                              {c.request_kind && <span>· {t(`माग: ${t(...SERVICE[c.request_kind])}`, `Req: ${t(...SERVICE[c.request_kind])}`)}</span>}
+                            </span>
+                            {c.note && <span className="mt-0.5 block text-xs text-ink">“{c.note}”</span>}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 pr-3 text-right text-base font-bold tabular-nums">{c.qty}</td>
+                      <td className="py-3 pr-3 whitespace-nowrap text-soft tabular-nums">{dayClock(c.at)}</td>
+                      <td className="py-3 pr-3">
+                        <span className="flex items-center gap-1.5 font-medium"><Building2 size={14} className="shrink-0 text-soft" aria-hidden />{c.sender_municipality}</span>
+                        {c.sent_by && <span className="block text-xs text-soft">{c.sent_by}</span>}
+                      </td>
+                      <td className="py-3 pr-3">
+                        {c.received_at ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-fill-safe/15 px-2.5 py-0.5 text-xs font-semibold text-safe">
+                            <CheckCircle2 size={13} aria-hidden />{t("प्राप्त भयो", "Received")}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-fill-warning/15 px-2.5 py-0.5 text-xs font-semibold text-warning">
+                            <Clock size={13} aria-hidden />{t("पठाइयो · पुष्टि बाँकी", "Dispatched · Pending")}
+                          </span>
+                        )}
+                        {c.received_at && (
+                          <span className="mt-0.5 block text-xs text-soft tabular-nums">
+                            {dayClock(c.received_at)}{c.received_by && ` · ${c.received_by}`}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 text-right">
+                        {c.received_at ? (
+                          <span className="text-xs font-medium text-safe">{t("पुष्टि भइसक्यो", "Confirmed")}</span>
+                        ) : (
+                          <Button look="safe" disabled={confirm.isPending} onClick={() => confirm.mutate(c.id)}>
+                            <Check size={15} />{t("पायौँ", "Confirm received")}
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty>
+            {filter === "all"
+              ? t("नगरपालिकाबाट अहिलेसम्म कुनै राहत सामान पठाइएको छैन।", "No supplies have been dispatched from the municipality yet.")
+              : filter === "pending"
+                ? t("पुष्टि हुन बाँकी कुनै सामान छैन।", "No dispatches are awaiting acknowledgment.")
+                : t("अहिलेसम्म कुनै सामान पुष्टि भएको छैन।", "No confirmed collections yet.")}
+          </Empty>
+        )}
+      </section>
+
+      <Card title={t("नगरपालिकासँग सेवा माग · वडालाई के चाहियो?", "Ask the municipality · What does the ward need?")}>
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-6">
           {(Object.keys(ICON) as Service[]).map((k) => { const Icon = ICON[k]; return (
             <button key={k} type="button" onClick={() => setKind(k)} className="flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-2xl border border-line bg-field p-2 text-center font-semibold hover:bg-press"><Icon size={26} className="text-accent" aria-hidden />{t(...SERVICE[k])}</button>); })}

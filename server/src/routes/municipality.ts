@@ -6,6 +6,7 @@ import { AppError, notFound } from "../errors.ts";
 import { addJob } from "../jobs.ts";
 import { announce } from "../live.ts";
 import { tellStaff } from "../notices.ts";
+import { LIMITS } from "../rateLimit.ts";
 
 // The municipality before and during a flood: rivers and weather of every ward, the store of relief goods,
 // who gave what, what each ward asks for, and messages down to the wards.
@@ -61,7 +62,7 @@ export async function municipalityRoutes(app: FastifyInstance) {
     await announce({ type: "municipality" });
     return { ok: true };
   });
-  app.post("/rivers/refresh", { config: { rateLimit: { max: 6, timeWindow: "10 minutes" } } }, async (req) => {
+  app.post("/rivers/refresh", LIMITS.riverRefresh, async (req) => {
     await superAdminOf(req);
     await addJob("rivers", {});
     await addJob("forecast", {});
@@ -76,11 +77,17 @@ export async function municipalityRoutes(app: FastifyInstance) {
       partners: await sql`
         select p.*, coalesce((select json_object_agg(k, n) from (select direction || '_' || item as k, sum(qty)::int as n from supply_moves m where m.partner_id = p.id group by 1) x), '{}') as totals from partners p order by p.name`,
       moves: await sql`
-        select m.id::text, m.direction, m.item, m.qty, m.note, m.at, p.name as partner, w.ward_number, w.name_ne as ward_ne, w.name_en as ward_en, s.name as staff
-          from supply_moves m left join partners p on p.id = m.partner_id left join wards w on w.id = m.ward_id left join staff s on s.id = m.created_by order by m.id desc limit 200`,
+        select m.id::text, m.direction, m.item, m.qty, m.note, m.at, m.received_at, rb.name as received_by,
+               p.name as partner, w.ward_number, w.name_ne as ward_ne, w.name_en as ward_en, s.name as staff
+          from supply_moves m
+          left join partners p on p.id = m.partner_id
+          left join wards w on w.id = m.ward_id
+          left join staff s on s.id = m.created_by
+          left join staff rb on rb.id = m.received_by
+         order by m.id desc limit 200`,
     };
   });
-  app.post("/partners", async (req, reply) => {
+  app.post("/partners", LIMITS.mutation, async (req, reply) => {
     const staff = await superAdminOf(req);
     const b = z.object({ name: z.string().trim().min(2).max(120), kind: z.enum(["red_cross", "scout", "security", "ngo", "government", "private", "other"]), contact: z.string().trim().max(120).default(""), phone: z.string().trim().max(20).default("") }).parse(req.body);
     const added = await sql`insert into partners ${sql(b)} on conflict (name) do nothing`;
@@ -90,7 +97,7 @@ export async function municipalityRoutes(app: FastifyInstance) {
     reply.status(201);
     return { ok: true };
   });
-  app.post("/supplies", async (req, reply) => {
+  app.post("/supplies", LIMITS.mutation, async (req, reply) => {
     const staff = await superAdminOf(req);
     const b = z.object({ direction: z.enum(["in", "out"]), item: z.enum(ITEMS), qty, partner_id: id.nullable(), ward_id: id.nullable(), note }).parse(req.body);
     if (b.direction === "in" ? !b.partner_id : !b.partner_id === !b.ward_id) throw new AppError(400, "FROM_OR_TO");
@@ -99,7 +106,7 @@ export async function municipalityRoutes(app: FastifyInstance) {
       if (b.ward_id && !(await tx`select 1 from wards where id = ${b.ward_id} and status = 'approved'`).length) throw notFound();
       if (b.direction === "in") await tx`insert into supply_moves (direction, item, qty, partner_id, note, created_by) values ('in', ${b.item}, ${b.qty}, ${b.partner_id}, ${b.note}, ${staff.id})`;
       else await sendOut(tx, staff.id, b);
-      if (b.ward_id) await tellStaff(tx, b.ward_id, { title_ne: "नगरपालिकाले सामान पठायो", title_en: "The municipality sent supplies", body: `${b.item.replace("_", " ")}: ${b.qty}`, link: "/help" });
+      if (b.ward_id) await tellStaff(tx, b.ward_id, { title_ne: "नगरपालिकाले सामान पठायो", title_en: "The municipality sent supplies", body: `${b.item.replace("_", " ")}: ${b.qty}`, link: "/services" });
       await audit(tx, b.ward_id, staff.id, `supplies_${b.direction}`, b);
       await announce({ type: "municipality" }, tx);
     });
@@ -115,7 +122,7 @@ export async function municipalityRoutes(app: FastifyInstance) {
         from service_requests r join wards w on w.id = r.ward_id left join staff s on s.id = r.created_by
        order by case r.status when 'new' then 0 when 'accepted' then 1 when 'sent' then 2 else 3 end, r.urgent desc, r.created_at desc limit 300` };
   });
-  app.post<WithId>("/services/:id", async (req) => {
+  app.post<WithId>("/services/:id", LIMITS.mutation, async (req) => {
     const staff = await superAdminOf(req);
     const b = z.object({ status: z.enum(["accepted", "sent", "declined"]), answer: note, from_store: qty.nullish() }).parse(req.body);
     await sql.begin(async (tx) => {
@@ -136,7 +143,7 @@ export async function municipalityRoutes(app: FastifyInstance) {
   });
 
   // ---------- a message to one ward, or to all ----------
-  app.post("/messages", async (req, reply) => {
+  app.post("/messages", LIMITS.adminBroadcast, async (req, reply) => {
     const staff = await superAdminOf(req);
     const b = z.object({ ward_id: id.nullable(), urgent: z.boolean().default(false), body: z.string().trim().min(3).max(500) }).parse(req.body);
     const wards = await sql<{ id: string }[]>`select id from wards where status = 'approved' and (${b.ward_id}::uuid is null or id = ${b.ward_id})`;

@@ -4,6 +4,7 @@ import { announce } from "./live.ts";
 import { tellStaff } from "./notices.ts";
 import { assess, higher, type Forecast, type Risk, type StationNow } from "./risk.ts";
 import { sendSms } from "./senders.ts";
+import { isSmsEnabled } from "./settings.ts";
 
 // Data from before the flood: river level and rain from the BIPAD portal (hydrology.gov.np),
 // rain and river forecast from Open-Meteo.
@@ -122,8 +123,10 @@ export async function assessWards() {
 async function wakeStaff(ward_id: string, ward: string, level: Risk) {
   await tellStaff(sql, ward_id, { level: level === "danger" ? "danger" : "warning", title_ne: "बाढीको जोखिम बढ्यो", title_en: "The flood risk has risen", body: ward, link: "/" });
   await tellStaff(sql, null, { level: level === "danger" ? "danger" : "warning", title_ne: "वडामा बाढीको जोखिम बढ्यो", title_en: "The flood risk has risen in a ward", body: ward, link: "/readiness" });
-  const staff = await sql<{ phone: string }[]>`select phone from staff where ward_id = ${ward_id} and phone is not null`;
-  for (const { phone } of staff) await sendSms(phone, `Suniyo: flood risk for ${ward} is now ${level.toUpperCase()}. Open the dashboard and decide.`).catch(() => {});
+  if (await isSmsEnabled()) {
+    const staff = await sql<{ phone: string }[]>`select phone from staff where ward_id = ${ward_id} and phone is not null`;
+    for (const { phone } of staff) await sendSms(phone, `Suniyo: flood risk for ${ward} is now ${level.toUpperCase()}. Open the dashboard and decide.`).catch(() => {});
+  }
 }
 
 export async function refreshAll() {

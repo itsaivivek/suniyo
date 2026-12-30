@@ -26,8 +26,16 @@ export type PartnerKind = "red_cross" | "scout" | "security" | "ngo" | "governme
 export interface Partner { id: string; name: string; kind: PartnerKind; contact: string; phone: string; totals: Record<string, number> }
 export interface Supplies {
   store: { item: SupplyItem; left: number; came: number; went: number }[]; partners: Partner[];
-  moves: { id: string; direction: "in" | "out"; item: SupplyItem; qty: number; note: string; at: string; partner: string | null; ward_number: number | null; ward_ne: string | null; ward_en: string | null; staff: string | null }[];
+  moves: { id: string; direction: "in" | "out"; item: SupplyItem; qty: number; note: string; at: string; received_at: string | null; received_by: string | null; partner: string | null; ward_number: number | null; ward_ne: string | null; ward_en: string | null; staff: string | null }[];
 }
+export interface CollectionItem {
+  id: string; item: SupplyItem; qty: number; note: string; at: string;
+  service_request_id: string | null; request_kind: Service | null;
+  received_at: string | null; received_by: string | null;
+  sender_municipality: string; sent_by: string | null; in_ward_stock: boolean;
+}
+export interface CollectionTotal { item: SupplyItem; total: number; pending: number; received: number }
+export interface CollectionsData { municipality: string; totals: CollectionTotal[]; collections: CollectionItem[] }
 export interface ReadyWard extends Named {
   id: string; ward_number: number | null; lat: number; lng: number; risk_level: Risk; risk: { reasons?: Reason[] }; forecast_at: string | null; rain_24h: number; rain_72h: number;
   flow: { day: string; flow: number }[] | null; shelter_room: number; members: number; special_homes: number;
@@ -37,12 +45,14 @@ export interface WardProfile { chairperson?: string; secretary?: string; populat
 export interface Place extends Named { id: number }
 export interface Province extends Place { districts: (Place & { municipalities: (Place & { type: string; at: [number, number]; wards: number[] })[] })[] }
 export interface SmsGateway { phone: string | null; last_seen: string | null; battery: number | null; online: boolean; left_today: number | null; left_month: number | null }
+export interface SmsSettings { configured: boolean; enabled: boolean; active: boolean; updated_at: string | null; updated_by: string | null }
 export interface Me {
   me: { id: string; name: string; email: string; role: StaffRole };
   ward: WardInfo | null;
   municipality: string;
   areas: Area[];
   connected: { sms: boolean; call: boolean; push: boolean };
+  sms_settings: SmsSettings;
   public_url: string;
   app_ready: boolean;
 }

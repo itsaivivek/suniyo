@@ -49,6 +49,11 @@ local.properties
 coverage/
 test-results/
 
+# demo video recordings & rendered output
+demo-pipeline/
+demo-studio/out/
+demo-studio/public/
+
 # misc
 .DS_Store
 *.log

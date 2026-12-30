@@ -13,6 +13,7 @@ export interface OverviewData {
     verified_with_app: number; verified_without_app: number; without_app: number;
   };
   help: { new: number; urgent: number; moving: number; received: number };
+  collections?: { pending: number; total: number };
 }
 
 export function RiskCard({ ward }: { ward: WardRisk }) {
@@ -41,6 +42,7 @@ export function Overview() {
   if (!data || !me.data) return <Wait />;
   const { people, help } = data;
   const missing = !me.data.connected.sms;
+  const paused = !me.data.sms_settings.enabled;
   const numbers = [
     { to: "/people?verification=verified&app=yes", icon: ShieldCheck, n: people.verified_with_app, text: t("प्रमाणित एप प्रयोगकर्ता", "Verified app users"), more: t(`${people.verified} प्रमाणित घरमध्ये (${people.with_app} कुल एप)`, `of ${people.verified} verified (${people.with_app} total app)`) },
     { to: "/people?verification=pending", icon: UserCheck, n: people.pending_verification, text: t("जाँच बाँकी नागरिकता/NID", "Pending ID checks"), more: t(`${people.people} दर्ता, ${people.members} जना`, `${people.people} homes, ${people.members} people`), warn: people.pending_verification > 0 },
@@ -60,7 +62,13 @@ export function Overview() {
           </Link>
         ))}
       </div>
-      {missing && <Link to="/settings" className="glass block rounded-2xl px-4 py-3 font-medium text-warning">{t("SMS अझै जोडिएको छैन। अहिले एप भएकालाई मात्र खबर पुग्छ।", "SMS is not connected yet. Only people with the app are reached now.")}</Link>}
+      {missing && (
+        <Link to="/settings" className="glass block rounded-2xl px-4 py-3 font-medium text-warning">
+          {paused
+            ? t("SMS फर्वार्डिङ बन्द गरिएको छ (ब्यालेन्स बचत मोड)। सेटिङमा गएर खोल्न सकिन्छ।", "SMS forwarding is turned OFF (balance-saving mode). You can re-enable it in Settings.")
+            : t("SMS अझै जोडिएको छैन। अहिले एप भएकालाई मात्र खबर पुग्छ।", "SMS is not connected yet. Only people with the app are reached now.")}
+        </Link>
+      )}
       <div className="grid gap-5 xl:grid-cols-2">
         <Card title={t("भर्खरका सूचना", "Latest alerts")} action={<Link to="/alerts" className="font-semibold text-accent">{t("सबै", "All")}</Link>}>
           {data.alerts.length ? <ul className="space-y-4">{data.alerts.slice(0, 3).map((a) => <AlertRow key={a.id} a={a} />)}</ul> : <Empty>{t("अहिलेसम्म कुनै सूचना पठाइएको छैन।", "No alert has been sent yet.")}</Empty>}

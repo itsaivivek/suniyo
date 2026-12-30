@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { JWT } from "google-auth-library";
 import { config } from "./config.ts";
+import { isSmsEnabled } from "./settings.ts";
 import { handOver } from "./textbee.ts";
 
 // The outside world: SMS, phone calls and Firebase push. Each one returns null when it is not connected,
@@ -13,6 +14,7 @@ const timeout = () => AbortSignal.timeout(15_000);
 
 export async function sendSms(phone: string, text: string): Promise<Sent | null> {
   if (!config.sms) return null;
+  if (!(await isSmsEnabled())) return null;
   if (config.sms.kind === "textbee") return { ...await handOver(phone, text), waiting: true };
   if (config.sms.kind === "sparrow") {
     const res = await fetch("https://api.sparrowsms.com/v2/sms/", {
