@@ -41,13 +41,11 @@ void main() {
     expect(find.text('You have 1.2.0. The new one is 1.3.0.'), findsOneWidget);
     await t.tap(find.text('Update'));
     expect(calls.last.method, 'download');
-    app.updating = {'state': 'download', 'done': 0.42};
-    await t.pumpWidget(const SizedBox());
-    await open(t);
+    app.setUpdating({'state': 'download', 'done': 0.42}); // the card on the screen must follow, without being opened again
+    await t.pump();
     expect(find.text('Downloading… 42%'), findsOneWidget);
-    app.updating = {'state': 'allow'};
-    await t.pumpWidget(const SizedBox());
-    await open(t);
+    app.setUpdating({'state': 'allow'}); // the card on the screen must follow, without being opened again
+    await t.pump();
     await t.tap(find.text('Give permission'));
     expect(calls.last.method, 'allow_install');
   });

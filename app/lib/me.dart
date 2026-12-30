@@ -23,17 +23,18 @@ class Face extends StatelessWidget {
   const Face({super.key, this.size = 92});
   final double size;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Live((context) {
     final look = Look.of(context), n = '${app.me['name'] ?? ''}'.trim();
     return Container(
       width: size, height: size, alignment: Alignment.center, clipBehavior: Clip.antiAlias, decoration: BoxDecoration(shape: BoxShape.circle, color: Look.fill('info'), border: Border.all(color: look.edge, width: 2)),
       child: app.photo == null ? Text(n.isEmpty ? '?' : n.characters.first.toUpperCase(), style: TextStyle(fontSize: size * 0.42, fontWeight: FontWeight.w700, color: Colors.white)) : Image.memory(app.photo!, width: size, height: size, fit: BoxFit.cover, gaplessPlayback: true),
     );
-  }
+  });
 }
 
 /// Camera or gallery, in big words.
 Future<Uint8List?> askPhoto(BuildContext context, {int size = 1600}) async {
+  FocusManager.instance.primaryFocus?.unfocus(); // or the keyboard comes back after the camera
   final camera = await showModalBottomSheet<bool>(context: context, backgroundColor: Look.of(context).sheet, showDragHandle: true, builder: (c) => SafeArea(child: Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 20), child: Column(mainAxisSize: MainAxisSize.min, children: [
     BigButton(app.t('फोटो खिच्नुहोस्', 'Take a photo'), icon: Icons.photo_camera_rounded, onPressed: () => Navigator.pop(c, true)), const SizedBox(height: 12),
     BigButton(app.t('फोनको फोटोबाट छान्नुहोस्', 'Choose from the phone'), icon: Icons.photo_library_rounded, color: Look.fill('normal'), onPressed: () => Navigator.pop(c, false)),
@@ -248,11 +249,13 @@ class _KycPageState extends State<KycPage> with _Saving {
   Uint8List? front, back;
   bool agreed = false;
 
+  Future<void> _take(void Function(Uint8List) done) async { final x = await askPhoto(context); if (x != null && mounted) setState(() => done(x)); }
+
   Widget _side(String title, Uint8List? image, void Function(Uint8List) done) {
     final look = Look.of(context);
-    return Semantics(button: true, label: title, child: Material(
+    return Semantics(button: true, label: title, excludeSemantics: image == null, onTap: image == null && !busy ? () => _take(done) : null, child: Material(
       color: look.field, clipBehavior: Clip.antiAlias, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: BorderSide(color: image == null ? look.line : look.risk('normal'), width: image == null ? 1 : 2)),
-      child: InkWell(onTap: busy ? null : () async { final x = await askPhoto(context); if (x != null && mounted) setState(() => done(x)); }, child: SizedBox(height: 150, child: image == null
+      child: InkWell(onTap: busy ? null : () => _take(done), child: SizedBox(height: 150, child: image == null
         ? Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(Icons.add_a_photo_outlined, size: 40, color: look.accent), const SizedBox(height: 8), Text(title, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600))])
         : Stack(fit: StackFit.expand, children: [Image.memory(image, fit: BoxFit.cover), Align(alignment: Alignment.bottomCenter, child: Container(width: double.infinity, color: const Color(0x99000000), padding: const EdgeInsets.all(6), child: Text(app.t('$title ✓ फेर्न थिच्नुहोस्', '$title ✓ Press to change'), textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: Colors.white))))]))),
     ));

@@ -9,14 +9,14 @@ import 'state.dart';
 class LookBar extends StatelessWidget {
   const LookBar({super.key});
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Live((context) {
     final dark = Look.of(context).dark;
     return Row(children: [
       SizedBox(width: 210, child: Switcher(value: app.language, options: const [('ne', null, 'नेपाली'), ('en', null, 'English')], onChanged: app.setLanguage)),
       const Spacer(),
       IconButton.filledTonal(iconSize: 26, onPressed: () => app.setTheme(dark ? 'light' : 'dark'), icon: Icon(dark ? Icons.light_mode_rounded : Icons.dark_mode_rounded), tooltip: dark ? app.t('उज्यालो', 'Light') : app.t('रात', 'Night')),
     ]);
-  }
+  });
 }
 
 /// Three pages about the app. Swiping past the last one arrives at the login.

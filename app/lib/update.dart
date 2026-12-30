@@ -9,7 +9,7 @@ class UpdateCard extends StatelessWidget {
   const UpdateCard({super.key, this.later = true});
   final bool later;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Live((context) {
     final u = app.update!, look = Look.of(context), notes = app.name(u, 'notes'), now = app.updating, state = now?['state'];
     final done = (now?['done'] as num?)?.toDouble() ?? 0;
     return Glass(
@@ -27,7 +27,7 @@ class UpdateCard extends StatelessWidget {
           Text(app.t('डाउनलोड हुँदैछ… ${(done * 100).round()}%', 'Downloading… ${(done * 100).round()}%'), textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
         ] else if (state == 'allow') ...[
           Text(app.t('एक पटक अनुमति चाहिन्छ। तलको बटन थिचेर “Allow from this source” खोल्नुहोस्, अनि फर्केर फेरि अपडेट थिच्नुहोस्।', 'One permission is needed. Press the button, turn on “Allow from this source”, come back and press Update again.')), const SizedBox(height: 12),
-          BigButton(app.t('अनुमति दिनुहोस्', 'Give permission'), icon: Icons.settings_rounded, onPressed: () { app.updating = null; Native.allowInstall(); }),
+          BigButton(app.t('अनुमति दिनुहोस्', 'Give permission'), icon: Icons.settings_rounded, onPressed: () { app.setUpdating(null); Native.allowInstall(); }),
         ] else ...[
           if (state == 'failed') Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(app.t('अपडेट भएन। इन्टरनेट हेरेर फेरि गर्नुहोस्।', 'The update did not work. Check the internet and try again.'), style: TextStyle(color: look.risk('danger'), fontWeight: FontWeight.w600))),
           BigButton(app.t('अपडेट गर्नुहोस्', 'Update'), icon: Icons.download_rounded, onPressed: Native.download),
@@ -35,5 +35,5 @@ class UpdateCard extends StatelessWidget {
         ],
       ]),
     );
-  }
+  });
 }

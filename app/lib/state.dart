@@ -98,8 +98,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         openPage.value = e['page'] as String;
         refresh();
       case 'update':
-        updating = e;
-        notifyListeners();
+        setUpdating(e);
       case 'alert':
         // While the app is on the screen Android only shows a small notification, so open a loud alert here.
         if ((e['level'] == 'danger' || e['level'] == 'warning') && WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) openAlert.value = e['id'] as String;
@@ -166,6 +165,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   // ---------- a newer app ----------
+  void setUpdating(Json? state) {
+    updating = state;
+    notifyListeners();
+  }
+
   Json? get update => (_latest?['code'] as int? ?? 0) > build ? _latest : null;
   bool get showUpdate => update != null && update!['code'] != _later && !offline && activeAlerts.isEmpty;
 
