@@ -26,7 +26,7 @@ export const KIND: Record<Kind, Pair> = { rescue: ["उद्धार", "Rescue
 export const SPECIAL: Record<Special, Pair> = { child: ["5 वर्षमुनिको बच्चा", "Child under 5"], elderly: ["ज्येष्ठ नागरिक", "Elderly"], pregnant: ["गर्भवती", "Pregnant"], disability: ["अपाङ्गता", "Disability"], illness: ["दीर्घरोग", "Long-term illness"] };
 export const HELP: Record<HelpStatus, Pair> = { new: ["नयाँ", "New"], on_the_way: ["बाटोमा", "On the way"], delivered: ["पुर्‍याइयो, जवाफ बाँकी", "Delivered, not confirmed"], received: ["परिवारले पायो", "Family received it"], cancelled: ["रद्द", "Cancelled"] };
 export const MESSAGE: Record<string, Pair> = {
-  queued: ["पालोमा", "Waiting"], sending: ["पठाउँदै", "Sending"], sent: ["पठाइयो", "Sent"], answered: ["उठायो", "Answered"], no_answer: ["उठाएन", "No answer"], failed: ["गएन", "Failed"],
+  queued: ["पालोमा", "Waiting"], sending: ["पठाउँदै", "Sending"], handed: ["SMS फोनको पालोमा", "Waiting for the SMS phone"], sent: ["पठाइयो", "Sent"], answered: ["उठायो", "Answered"], no_answer: ["उठाएन", "No answer"], failed: ["गएन", "Failed"],
   not_connected: ["जोडिएको छैन", "Not connected"], sample: ["नमुना, पठाइएन", "Sample, not sent"], cancelled: ["रद्द", "Cancelled"],
 };
 export const SERVICE: Record<Service, Pair> = {
@@ -88,6 +88,10 @@ const ERRORS: Record<string, Pair> = {
   WHO_GOES: ["को जाँदैछ लेख्नुहोस्।", "Write who is going."],
   ALREADY_CHANGED: ["यो अरूले मिलाइसक्यो।", "Someone already changed this."],
   CHECK_INPUT: ["भरेको कुरा फेरि हेर्नुहोस्।", "Check what you filled in."],
+  SMS_KEY_WRONG: ["textbee को key मिलेन। नयाँ key बनाएर TEXTBEE_API_KEY मा राख्नुहोस्।", "The textbee key is not right. Make a new one and put it into TEXTBEE_API_KEY."],
+  SMS_LIMIT: ["आजको वा महिनाको SMS सकियो (textbee free: दिनको 50, महिनाको 300)।", "The SMS for today or this month are used up (textbee free: 50 a day, 300 a month)."],
+  SMS_NO_PHONE: ["textbee मा कुनै फोन जोडिएको छैन। फोनको textbee एपमा लगइन गर्नुहोस्।", "No phone is connected in textbee. Sign in in the textbee app on the phone."],
+  SMS_PHONE_PROBLEM: ["SMS फोनले पठाउन सकेन। SIM को ब्यालेन्स र textbee एपको SMS अनुमति हेर्नुहोस्।", "The SMS phone could not send it. Check the balance of the SIM and the SMS permission of the textbee app."],
   SMS_NOT_CONNECTED: ["SMS अझै जोडिएको छैन।", "SMS is not connected yet."],
   EMAIL_TAKEN: ["यो इमेल पहिल्यै छ।", "This email is already used."],
   NAME_TAKEN: ["यो नाम पहिल्यै छ।", "This name is already used."],

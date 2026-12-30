@@ -40,7 +40,7 @@ export function NewAlert() {
   const send = useMutation({
     mutationFn: async () => {
       const voice_id = voice ? (await api.post<{ id: string }>("/voice", voice)).id : null;
-      return api.post<{ id: string }>("/alerts", { level, practice: practice === "yes", ...words, area_ids, voice_id, sms: plan.sms, call: plan.call, escalate_minutes: plan.escalate ? Number(plan.escalate) : null, hours: Number(plan.hours) });
+      return api.post<{ id: string }>("/alerts", { level, practice: practice === "yes", ...words, area_ids, voice_id, sms: plan.sms, call: connected?.call ? plan.call : "none", escalate_minutes: plan.escalate ? Number(plan.escalate) : null, hours: Number(plan.hours) });
     },
     onSuccess: ({ id }) => go(`/alerts/${id}`),
     onError: () => setConfirm(false),
@@ -63,7 +63,7 @@ export function NewAlert() {
           return (
             <button key={l} type="button" role="radio" aria-checked={on} onClick={() => pick(l)} className={`rounded-3xl p-4 text-left transition ${on ? `${fill} text-white shadow-lg` : "glass hover:-translate-y-0.5"}`}>
               <Icon size={26} className={on ? "" : text} aria-hidden /><b className="mt-2 block text-lg">{t(...LEVEL[l])}</b>
-              <span className={`text-sm ${on ? "" : "text-soft"}`}>{{ info: t("आवाज बिनाको सूचना", "A quiet notification"), watch: t("साधारण घण्टी", "A normal sound"), warning: t("ठूलो घण्टी र कम्पन", "Loud sound and vibration"), danger: t("साइरन, लक भएको फोनमा पनि", "Siren, even on a locked phone") }[l]}</span>
+              <span className={`text-sm ${on ? "" : "text-soft"}`}>{{ info: t("हल्का आवाज", "A soft sound"), watch: t("साधारण घण्टी", "A normal sound"), warning: t("ठूलो घण्टी र कम्पन", "Loud sound and vibration"), danger: t("साइरन, लक भएको फोनमा पनि", "Siren, even on a locked phone") }[l]}</span>
             </button>
           );
         })}
@@ -93,9 +93,9 @@ export function NewAlert() {
             <dl className="space-y-4">
               <div><dt className="font-semibold">{t("एप", "App")}: <span className="tabular-nums">{t(`${counts.with_app} फोन, तुरुन्तै`, `${counts.with_app} phones, at once`)}</span></dt></div>
               <div><dt className="mb-1 font-semibold">SMS: <span className="tabular-nums">{via(plan.sms)}</span>{!connected.sms && <span className="block text-sm font-medium text-warning">{off}</span>}</dt><dd><Segments label="SMS" value={plan.sms} options={reachOptions} onChange={(sms) => setPlan({ ...plan, sms })} /></dd></div>
-              <div><dt className="mb-1 font-semibold">{t("फोन कल", "Phone call")}: <span className="tabular-nums">{via(plan.call)}</span>{!connected.call && <span className="block text-sm font-medium text-warning">{off}</span>}</dt><dd><Segments label={t("फोन कल", "Phone call")} value={plan.call} options={reachOptions} onChange={(call) => setPlan({ ...plan, call })} /></dd></div>
+              {connected.call && <div><dt className="mb-1 font-semibold">{t("फोन कल", "Phone call")}: <span className="tabular-nums">{via(plan.call)}</span></dt><dd><Segments label={t("फोन कल", "Phone call")} value={plan.call} options={reachOptions} onChange={(call) => setPlan({ ...plan, call })} /></dd></div>}
               <div className="grid grid-cols-2 gap-3">
-                <Field label={t("नहेरे SMS, अनि फोन", "Not seen: SMS, then call")}><select className="field" value={plan.escalate} onChange={(e) => setPlan({ ...plan, escalate: e.target.value })}><option value="">{t("नगर्ने", "Never")}</option>{[3, 5, 10, 30].map((m) => <option key={m} value={m}>{t(`${m} मिनेटपछि`, `after ${m} minutes`)}</option>)}</select></Field>
+                <Field label={connected.call ? t("नहेरे SMS, अनि फोन", "Not seen: SMS, then call") : t("नहेरे SMS", "Not seen: SMS")}><select className="field" value={plan.escalate} onChange={(e) => setPlan({ ...plan, escalate: e.target.value })}><option value="">{t("नगर्ने", "Never")}</option>{[3, 5, 10, 30].map((m) => <option key={m} value={m}>{t(`${m} मिनेटपछि`, `after ${m} minutes`)}</option>)}</select></Field>
                 <Field label={t("कति समय लागू?", "Valid for")}><select className="field" value={plan.hours} onChange={(e) => setPlan({ ...plan, hours: e.target.value })}>{[6, 12, 24, 48].map((h) => <option key={h} value={h}>{t(`${h} घण्टा`, `${h} hours`)}</option>)}</select></Field>
               </div>
               <div><dt className="mb-1 font-semibold">{t("यो अभ्यास हो कि साँचो?", "Practice or real?")}</dt><dd><Segments label={t("यो अभ्यास हो कि साँचो?", "Practice or real?")} value={practice} options={[{ value: "yes", text: t("अभ्यास", "Practice") }, { value: "no", text: t("साँचो", "Real") }]} onChange={setPractice} /></dd></div>

@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, CheckCircle2, CircleCheck, CircleDashed, Clock, Megaphone, Send, ShieldCheck, Smartphone, Trash2, Users, XCircle } from "lucide-react";
+import { Building2, CheckCircle2, Clock, Megaphone, Send, ShieldCheck, Smartphone, Trash2, Users, XCircle } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { adminApi, api, type AdminOverview, type HelpStatus, type Kind, type Special, type VerificationStatus, type WardStatus, type WardSummary } from "../api.ts";
 import { Button, Card, Empty, Field, Problem, Segments, Sheet, Tag, useMe, Wait } from "../ui.tsx";
 import { dayClock, HELP, KIND, RISK, SPECIAL, useWords, VERIFICATION, WARD_STATUS, wardLabel } from "../words.tsx";
+import { Channels } from "./Channels.tsx";
 import { Message } from "./Readiness.tsx";
 
 const STATUS_BADGE: Record<WardStatus, string> = {
@@ -304,25 +305,11 @@ export function AdminSettingsPage() {
   const changePw = useMutation({ mutationFn: () => api.post("/password", { old, new: next }), onSuccess: () => { setOld(""); setNext(""); } });
   if (!me.data) return <Wait />;
 
-  const channels = [
-    { on: me.data.connected.sms, name: "SMS", note: t("Sparrow वा Twilio (.env)", "Sparrow or Twilio (.env)") },
-    { on: me.data.connected.call, name: t("फोन कल", "Phone calls"), note: t("Twilio + HTTPS ठेगाना (.env)", "Twilio + HTTPS address (.env)") },
-    { on: me.data.connected.push, name: "Firebase push", note: t("Optional (.env)", "Optional (.env)") },
-  ];
 
   return (
     <div className="space-y-5">
       <h1 className="px-1 text-2xl">{t("नगरपालिका सेटिङ", "Municipality settings")}</h1>
-      <Card title={t("खबर पुर्‍याउने बाटो", "Connected channels")}>
-        <ul className="grid gap-3 sm:grid-cols-3">
-          {channels.map((c) => (
-            <li key={c.name} className="flex gap-2.5">
-              {c.on ? <CircleCheck className="mt-0.5 shrink-0 text-safe" /> : <CircleDashed className="mt-0.5 shrink-0 text-warning" />}
-              <span><b>{c.name}</b><span className="block text-sm text-soft">{c.on ? t("जोडिएको छ", "Connected") : c.note}</span></span>
-            </li>
-          ))}
-        </ul>
-      </Card>
+      <Channels me={me.data} />
 
       <div className="grid items-start gap-5 xl:grid-cols-2">
         <Card title={t("मेरो पासवर्ड बदल्नुहोस्", "Change my password")}>

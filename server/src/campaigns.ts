@@ -118,11 +118,12 @@ export async function campaignMessageJob(channel: Channel, { campaign_id }: { ca
     await each(batch, channel === "sms" ? 10 : 5, async (m) => {
       try {
         const sent = channel === "sms" ? await sendSms(m.phone, text) : await startCall(m.phone, m.id, "campaign-call");
-        await sql`update campaign_messages set status = ${sent ? "sent" : "not_connected"}, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
+        await sql`update campaign_messages set status = ${!sent ? "not_connected" : sent.waiting ? "handed" : "sent"}, provider_id = ${sent?.id ?? null}, updated_at = now() where id = ${m.id} and status = 'sending'`;
       } catch (e) {
         await sql`update campaign_messages set status = 'failed', error = ${(e as Error).message.slice(0, 200)}, updated_at = now() where id = ${m.id}`;
       }
     });
+    if (channel === "sms" && config.sms?.kind === "textbee") await addJob("sms_results", {}, 12);
     await announce({ type: "changed", ward_id: campaign.ward_id, what: "campaigns" });
   }
 }

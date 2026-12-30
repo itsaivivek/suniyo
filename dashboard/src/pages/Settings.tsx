@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, CircleDashed, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api, type Me, type Named } from "../api.ts";
 import { Button, Card, Field, Problem, useMe, Wait } from "../ui.tsx";
 import { dayClock, useWords } from "../words.tsx";
+import { Channels } from "./Channels.tsx";
 import { AppCode } from "./People.tsx";
 
 interface Data {
@@ -27,7 +28,7 @@ export function Settings() {
   return (
     <div className="space-y-5">
       <h1 className="px-1 text-2xl">{t("सेटिङ", "Settings")}</h1>
-      <Channels me={me.data} admin={admin} />
+      <Channels me={me.data} />
       <AppCode />
       <Problem error={remove.error} />
       <div className="grid items-start gap-5 xl:grid-cols-2">
@@ -48,24 +49,6 @@ export function Settings() {
   );
 }
 
-function Channels({ me, admin }: { me: Me; admin: boolean }) {
-  const { t } = useWords();
-  const [phone, setPhone] = useState("");
-  const test = useMutation({ mutationFn: () => api.post("/test-sms", { phone }) });
-  const rows = [
-    { on: true, name: t("एप सूचना", "App alerts"), yes: t("चलिरहेको छ। फोनले यो सर्भरसँग आफैँ सम्पर्क राख्छ।", "Working. Phones keep their own connection to this server.") },
-    { on: me.connected.push, name: "Firebase", yes: t("जोडिएको छ", "Connected"), no: t("जोडिएको छैन। जोडेपछि ब्याट्री बचत भएको फोनमा पनि छिटो पुग्छ।", "Not connected. It makes alerts reach phones in battery saving faster.") },
-    { on: me.connected.sms, name: "SMS", yes: t("जोडिएको छ", "Connected"), no: t("जोडिएको छैन। server/.env मा Sparrow SMS वा Twilio को विवरण चाहिन्छ।", "Not connected. Needs Sparrow SMS or Twilio details in server/.env.") },
-    { on: me.connected.call, name: t("फोन कल", "Phone calls"), yes: t("जोडिएको छ", "Connected"), no: t("जोडिएको छैन। server/.env मा Twilio को विवरण र https ठेगाना चाहिन्छ।", "Not connected. Needs Twilio details and an https address in server/.env.") },
-  ];
-  return (
-    <Card title={t("खबर पुर्‍याउने बाटो", "Ways to reach people")}>
-      <ul className="grid gap-3 md:grid-cols-2">{rows.map((r) => <li key={r.name} className="flex gap-3">{r.on ? <CircleCheck className="mt-0.5 shrink-0 text-safe" /> : <CircleDashed className="mt-0.5 shrink-0 text-warning" />}<span><b>{r.name}</b><span className="block text-sm text-soft">{r.on ? r.yes : r.no}</span></span></li>)}</ul>
-      {admin && me.connected.sms && <form className="mt-4 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); test.mutate(); }}><input className="field max-w-56" type="tel" required aria-label={t("मोबाइल नम्बर", "Mobile number")} placeholder={t("मोबाइल नम्बर", "Mobile number")} value={phone} onChange={(e) => setPhone(e.target.value)} /><Button type="submit" look="plain" disabled={test.isPending}>{t("परीक्षण SMS", "Send a test SMS")}</Button>{test.isSuccess && <span role="status" className="self-center font-medium text-safe">{t("पठाइयो", "Sent")}</span>}</form>}
-      <Problem error={test.error} />
-    </Card>
-  );
-}
 function Ward({ me, onDone }: { me: Me; onDone: () => void }) {
   const { t } = useWords();
   const w = me.ward!;

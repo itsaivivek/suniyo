@@ -49,7 +49,7 @@ export function AlertPage() {
         {active && (
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <Button look="plain" disabled={!silent || !me.data.connected.sms || remind.isPending} onClick={() => remind.mutate("sms")}><MessageSquare size={17} />{t(`नहेरेका ${silent} लाई SMS`, `SMS the ${silent} who have not seen it`)}</Button>
-            <Button look="plain" disabled={!silent || !me.data.connected.call || remind.isPending} onClick={() => remind.mutate("call")}><Phone size={17} />{t(`नहेरेका ${silent} लाई फोन`, `Call the ${silent} who have not seen it`)}</Button>
+            {me.data.connected.call && <Button look="plain" disabled={!silent || remind.isPending} onClick={() => remind.mutate("call")}><Phone size={17} />{t(`नहेरेका ${silent} लाई फोन`, `Call the ${silent} who have not seen it`)}</Button>}
             <Button look="quiet" className="text-danger" onClick={() => setStopping(true)}><OctagonX size={17} />{t("सूचना रोक्नुहोस्", "Stop this alert")}</Button>
             {remind.data && <span role="status" className="font-medium">{t(`${remind.data.people} जनालाई पालोमा राखियो।`, `${remind.data.people} added to the line.`)}</span>}
           </div>

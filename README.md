@@ -118,7 +118,7 @@ npm run typecheck
 cd app && flutter test && flutter analyze
 ```
 
-The 30 server tests run against a real PostgreSQL database. Among other things they check that an alert reaches a connected phone in under 1.5 seconds (server and phone connection on one computer), that only the chosen tole hears it, that a phone without network gets it later exactly once, and that one ward can never see another ward's people. They also check accounts, the identity check, and that relief goods never go below zero. 13 app tests cover the first pages, a new account, both languages and looks on a small phone, the location in a help request, and updates.
+The 33 server tests run against a real PostgreSQL database. Among other things they check that an alert reaches a connected phone in under 1.5 seconds (server and phone connection on one computer), that only the chosen tole hears it, that a phone without network gets it later exactly once, and that one ward can never see another ward's people. They also check accounts, the identity check, and that relief goods never go below zero. 13 app tests cover the first pages, a new account, both languages and looks on a small phone, the location in a help request, and updates.
 
 ## App updates
 
@@ -136,7 +136,8 @@ To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/rel
 
 ## What does not work yet
 
-- **SMS, phone calls and Firebase are written but not connected.** They need paid or registered accounts. Until then only people with the app are reached.
+- **SMS goes out through one Android phone** of the office ([textbee](https://textbee.dev), free: 50 a day, 300 a month). That suits a trial. A whole ward in a flood needs a paid SMS service such as Sparrow. While that phone is off, the dashboard says *waiting*, never *sent*.
+- **Automatic phone calls** need a paid service, so they are switched off and hidden.
 - **Android only**, and the phone needs internet. Strong battery saving on some phones can delay an alert.
 - **Not yet used by a real ward.** The risk rules are our own and need review by hydrologists and local officers.
 

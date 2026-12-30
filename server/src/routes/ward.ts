@@ -13,6 +13,7 @@ import { bell, ITEM_WORDS, readBell, tellPerson, tellStaff } from "../notices.ts
 import { placeOf, wardAt } from "../places.ts";
 import { normalPhone } from "../phone.ts";
 import { connected, sendSms } from "../senders.ts";
+import { gateway, resultOf, type SmsResult } from "../textbee.ts";
 
 const id = z.uuid();
 const mobile = z.string().max(20).transform((v, ctx) => normalPhone(v) ?? (ctx.addIssue({ code: "custom", message: "phone" }), z.NEVER));
@@ -723,10 +724,22 @@ export async function wardRoutes(app: FastifyInstance) {
     return { ok: true };
   });
   app.post("/test-sms", { config: { rateLimit: { max: 5, timeWindow: "10 minutes" } } }, async (req) => {
-    const staff = await adminOf(req);
+    const staff = await staffOf(req);
+    if (staff.role === "officer") throw new AppError(403, "ADMIN_ONLY");
     const b = z.object({ phone: mobile }).parse(req.body);
-    if (!(await sendSms(b.phone, "Suniyo: यो परीक्षण SMS हो। This is a test."))) throw new AppError(409, "SMS_NOT_CONNECTED");
+    const sent = await sendSms(b.phone, "Suniyo: यो परीक्षण SMS हो। This is a test.");
+    if (!sent) throw new AppError(409, "SMS_NOT_CONNECTED");
     await audit(sql, staff.ward_id, staff.id, "test_sms");
-    return { ok: true };
+    // The phone needs a few seconds. Wait for it, so that "sent" is true.
+    let result: SmsResult = sent.waiting ? "handed" : "sent";
+    for (let i = 0; i < 6 && result === "handed"; i++) { await new Promise((r) => setTimeout(r, 2000)); result = await resultOf(sent.id!).catch(() => "handed" as const); }
+    if (result === "failed") throw new AppError(409, "SMS_PHONE_PROBLEM");
+    return { ok: true, result };
+  });
+  // The phone that sends the SMS: is it there, and how many are left?
+  app.get("/sms-gateway", async (req) => {
+    await staffOf(req);
+    if (config.sms?.kind !== "textbee") return { gateway: null };
+    return { gateway: await gateway() };
   });
 }

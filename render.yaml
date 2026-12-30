@@ -15,6 +15,7 @@ services:
       - { key: SAMPLE_DATA, value: "true" }
       - { key: ADMIN_EMAIL, sync: false }
       - { key: ADMIN_PASSWORD, sync: false }
+      - { key: TEXTBEE_API_KEY, sync: false }  # optional: SMS from an Android phone, see server/.env.example
 databases:
   - name: suniyo-db
     plan: free

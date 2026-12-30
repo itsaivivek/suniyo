@@ -8,7 +8,7 @@ import { decodeDocument, DocumentInput, normalIdNumber, saveDocuments } from "..
 import { addressOf, AppError, notFound } from "../errors.ts";
 import { announce } from "../live.ts";
 import { homeMunicipality, placesForChoosing } from "../places.ts";
-import { connected, fromTwilio } from "../senders.ts";
+import { fromTwilio } from "../senders.ts";
 
 const xml = (s: string) => s.replace(/[<>&'"]/g, (c) => `&#${c.charCodeAt(0)};`);
 const twiml = (inside: string) => `<?xml version="1.0" encoding="UTF-8"?><Response>${inside}</Response>`;
@@ -29,7 +29,7 @@ export async function publicRoutes(app: FastifyInstance) {
   app.get("/api/public/config", async () => ({
     municipality: config.municipality,
     municipality_id: homeMunicipality(),
-    verify_phone: connected.sms,
+    verify_phone: config.verifyPhone,
     app_ready: !!(config.apkUrl || config.apkPath),
     app_url: `${config.publicUrl}/get`,
     wards: await sql`

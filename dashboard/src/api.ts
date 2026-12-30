@@ -36,6 +36,7 @@ export interface Readiness { wards: ReadyWard[]; stations: (Station & { wards: (
 export interface WardProfile { chairperson?: string; secretary?: string; population?: number | null; households?: number | null; river?: string; risk_note?: string; shelter?: string; volunteers?: number | null }
 export interface Place extends Named { id: number }
 export interface Province extends Place { districts: (Place & { municipalities: (Place & { type: string; at: [number, number]; wards: number[] })[] })[] }
+export interface SmsGateway { phone: string | null; last_seen: string | null; battery: number | null; online: boolean; left_today: number | null; left_month: number | null }
 export interface Me {
   me: { id: string; name: string; email: string; role: StaffRole };
   ward: WardInfo | null;

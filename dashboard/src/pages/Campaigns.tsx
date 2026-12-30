@@ -191,13 +191,12 @@ export function Campaigns() {
                   {!connected.sms && <span className="text-xs text-warning">{t("जोडिएको छैन (पालो मात्र राखिन्छ)", "Not connected yet")}</span>}
                 </span>
               </label>
-              <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-line bg-field p-3">
+              {connected.call && <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-line bg-field p-3">
                 <input type="checkbox" className="size-4 accent-[#0a62ab]" checked={call} onChange={(e) => setCall(e.target.checked)} />
                 <span className="text-sm">
                   <b className="flex items-center gap-1.5"><Phone size={16} />{t("फोन कल", "Phone call")}</b>
-                  {!connected.call && <span className="text-xs text-warning">{t("जोडिएको छैन (पालो मात्र राखिन्छ)", "Not connected yet")}</span>}
                 </span>
-              </label>
+              </label>}
             </div>
 
             <div className="rounded-2xl bg-press px-4 py-3 text-sm">
@@ -257,7 +256,7 @@ export function Campaigns() {
 
       {showTargets && (
         <Card title={t(`म्यानुअल फोन कल / SMS सूची (${t(...AUDIENCE[audience])})`, `Manual phone call / SMS list (${t(...AUDIENCE[audience])})`)}>
-          <p className="mb-3 text-sm text-soft">{t("SMS वा Twilio नजोडिएको भए पनि वडाको फोनबाट सिधै कल वा SMS गर्न सक्नुहुन्छ।", "Even before Sparrow/Twilio is connected, staff can call or message directly from the office phone.")}</p>
+          <p className="mb-3 text-sm text-soft">{t("वडाको आफ्नै फोनबाट सिधै कल वा SMS पनि गर्न सकिन्छ।", "Staff can also call or message directly from the office phone.")}</p>
           {targets.data?.targets.length ? (
             <ul className="max-h-96 divide-y divide-line overflow-y-auto">
               {targets.data.targets.map((p) => (
