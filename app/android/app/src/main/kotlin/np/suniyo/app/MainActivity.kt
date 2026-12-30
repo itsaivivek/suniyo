@@ -8,9 +8,13 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.location.Location
 import android.location.LocationManager
 import android.media.AudioAttributes
+import android.media.ExifInterface
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -20,12 +24,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.location.LocationManagerCompat
 import com.google.firebase.messaging.FirebaseMessaging
 import io.flutter.embedding.android.FlutterActivity
@@ -34,6 +40,9 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.lang.ref.WeakReference
 import java.util.Locale
 import kotlin.concurrent.thread
@@ -58,6 +67,7 @@ class MainActivity : FlutterActivity() {
         overLockScreen(intent.getBooleanExtra("alarm", false))
         val event = when {
             alert != null -> JSONObject().put("type", "open").put("id", alert)
+            intent.hasExtra("page") -> JSONObject().put("type", "page").put("page", intent.getStringExtra("page"))
             intent.data?.scheme == "suniyo" -> JSONObject().put("type", "connect").put("server", intent.data?.getQueryParameter("server") ?: return)
             else -> return
         }
@@ -86,10 +96,11 @@ class MainActivity : FlutterActivity() {
         when (call.method) {
             "load" -> result.success(mapOf("server" to store.server, "built_in" to store.builtIn, "token" to store.token, "language" to store.language, "home" to store.home, "waiting_help" to store.waitingHelp,
                 "online" to LinkService.online, "model" to "${Build.MANUFACTURER} ${Build.MODEL}", "version" to packageManager.getPackageInfo(packageName, 0).versionName,
-                "build" to Updates.installed(this), "update_later" to store.updateLater))
+                "theme" to store.theme, "intro" to store.intro, "build" to Updates.installed(this), "update_later" to store.updateLater))
             "save" -> { // only what is given
                 call.argument<String>("server")?.let { store.server = it }; call.argument<String>("built_in")?.let { store.builtIn = it }; call.argument<String>("token")?.let { store.token = it }
-                call.argument<String>("language")?.let { store.language = it }; call.argument<String>("home")?.let { store.home = it }
+                call.argument<String>("theme")?.let { store.theme = it }; call.argument<String>("intro")?.let { store.intro = it }
+                call.argument<String>("language")?.let { store.language = it; LinkService.start(this) }; call.argument<String>("home")?.let { store.home = it }
                 call.argument<String>("waiting_help")?.let { store.waitingHelp = it }
                 result.success(null)
             }
@@ -99,22 +110,25 @@ class MainActivity : FlutterActivity() {
             "permissions" -> result.success(permissions())
             "allow" -> allow(call.arguments as String, result)
             "reply" -> { val id = call.argument<String>("id")!!; val reply = call.argument<String>("reply")!!
-                if (reply != "seen") AlertCenter.close(this, id)
+                if (reply != "seen") AlertCenter.answered(this, id)
                 thread { val sent = ReplyReceiver.answer(applicationContext, id, reply); main.post { result.success(sent) } } }
             "update" -> thread { runCatching { Updates.refresh(applicationContext) }; val latest = store.update; main.post { result.success(latest) } }
             "update_later" -> { store.updateLater = (call.arguments as Number).toLong(); result.success(null) }
-            "download" -> result.success(open(Intent(Intent.ACTION_VIEW, Uri.parse("${store.server}/get/suniyo.apk"))))
-            "quiet" -> { Siren.stop(); result.success(null) }
-            "siren_on" -> result.success(Siren.playing)
+            "download" -> thread { Updates.install(applicationContext) }.also { result.success(null) }
+            "allow_install" -> { if (Build.VERSION.SDK_INT >= 26) open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", packageName, null))); result.success(null) }
+            "photo" -> photo(call.argument<Boolean>("camera")!!, call.argument<Int>("size")!!, result)
+            "quiet" -> { Siren.next(); result.success(null) }        // the sound only: the ward's voice follows
+            "silence" -> { Siren.stop(); result.success(null) }
+            "sound" -> result.success(Siren.phase)
             "lock_again" -> { // back behind the lock: only the alert itself may be used without unlocking
                 overLockScreen(false)
                 if ((getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked) moveTaskToBack(true)
                 result.success(null)
             }
-            "test" -> { Siren.start(applicationContext, 5); result.success(null) }
+            "test" -> { Siren.start(applicationContext, 5, R.raw.siren, longArrayOf(0, 800, 300)); result.success(null) }
             "voice" -> playVoice(call.arguments as String, result)
             "speak" -> speak(call.argument<String>("text")!!, call.argument<String>("language")!!, result)
-            "hush" -> { stopVoice(); speech?.stop(); result.success(null) }
+            "hush" -> { stopVoice(); speech?.stop(); if (Siren.phase == "voice") Siren.stop(); result.success(null) }
             "dial" -> result.success(open(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", call.arguments as String, null))))
             "sms" -> result.success(open(Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", call.argument<String>("phone")!!, null)).putExtra("sms_body", call.argument<String>("text"))))
             "map" -> { val at = "${call.argument<Double>("lat")},${call.argument<Double>("lng")}"
@@ -189,6 +203,44 @@ class MainActivity : FlutterActivity() {
             if (open == 0 || (best?.accuracy ?: Float.MAX_VALUE) <= 50) finish()
         }
         main.postDelayed({ finish() }, 25_000) // a cold GPS needs time. The request can be sent without waiting.
+    }
+
+    // ---------- a photo from the camera or the gallery ----------
+    private var picking: Triple<MethodChannel.Result, Int, File?>? = null
+    private fun photo(camera: Boolean, size: Int, result: MethodChannel.Result) {
+        picking?.first?.success(null)
+        val file = if (camera) File(cacheDir, "photos").apply { mkdirs() }.resolve("photo.jpg").apply { delete() } else null
+        val ask = if (file != null) Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, FileProvider.getUriForFile(this, "$packageName.files", file)).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            else Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+        picking = Triple(result, size, file)
+        @Suppress("DEPRECATION") if (runCatching { startActivityForResult(ask, 20) }.isFailure) { picking = null; result.success(null) }
+    }
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(code: Int, answer: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(code, answer, data)
+        if (code != 20) return
+        val (result, size, file) = picking ?: return
+        picking = null
+        if (answer != RESULT_OK) return result.success(null)
+        thread {
+            val bytes = runCatching {
+                val open = { if (file != null) file.inputStream() else contentResolver.openInputStream(data!!.data!!)!! }
+                small(open, size)
+            }.getOrNull()
+            file?.delete() // an identity card must not stay on the phone
+            main.post { result.success(bytes) }
+        }
+    }
+    /** Upright, at most [size] pixels, as JPEG. */
+    private fun small(open: () -> InputStream, size: Int): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open().use { BitmapFactory.decodeStream(it, null, bounds) }
+        val options = BitmapFactory.Options().apply { inSampleSize = Integer.highestOneBit(maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / size)) }
+        val raw = open().use { BitmapFactory.decodeStream(it, null, options) }!!
+        val turned = when (open().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }) { 3 -> 180f; 6 -> 90f; 8 -> 270f; else -> 0f }
+        val scale = minOf(1f, size.toFloat() / maxOf(raw.width, raw.height))
+        val done = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postScale(scale, scale); postRotate(turned) }, true)
+        return ByteArrayOutputStream().also { done.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
     }
 
     // ---------- the officer's voice, or the phone reads the words aloud ----------

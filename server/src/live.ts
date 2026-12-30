@@ -1,5 +1,6 @@
 import type { WebSocket } from "ws";
 import { sql, type Sql } from "./db.ts";
+import { sendPush } from "./senders.ts";
 
 // Open connections to this server: phones and dashboards. Several servers can run side by side, because
 // news travels through Postgres (LISTEN/NOTIFY) and each server passes it on to its own connections.
@@ -7,6 +8,9 @@ export type News =
   | { type: "alert"; id: string }
   | { type: "alert_cancelled"; id: string }
   | { type: "person"; person_id: string }                       // something about this person's help request or verification changed
+  | { type: "notice"; id: string; person_id: string }
+  | { type: "bell"; ward_id: string | null }                    // something new for the staff of a ward, or of the municipality
+  | { type: "municipality" }                                    // service requests, supplies or readiness changed
   | { type: "changed"; ward_id: string; what: "alerts" | "help" | "people" | "risk" | "stock" | "campaigns" }
   | { type: "admin_changed"; what: "wards" | "people" | "alerts" | "help" };
 
@@ -34,6 +38,16 @@ export interface AlertForPhone {
 export const alertColumns = sql`a.id, a.level, a.practice, a.title_ne, a.title_en, a.body_ne, a.body_en,
   a.voice_id is not null as has_voice, a.created_at, a.expires_at`;
 
+export const noticeColumns = sql`n.id, n.page, n.title_ne, n.title_en, n.body_ne, n.body_en, n.created_at`;
+// Only when Firebase is connected. Several servers may each try: the phone shows one notice once.
+async function pushNotice(id: string, person_id: string) {
+  const [n] = await sql`select ${noticeColumns}, d.push_token from notices n join devices d on d.person_id = n.person_id
+    where n.id = ${id} and n.person_id = ${person_id} and n.delivered_at is null and d.push_token is not null limit 1`;
+  if (!n) return;
+  const { push_token, ...notice } = n;
+  await sendPush(push_token, { type: "notice", notice: JSON.stringify(notice) }, 86400).catch((e) => console.warn("push:", (e as Error).message));
+}
+
 async function onNews(news: News) {
   if (news.type === "alert") {
     const here = [...phones.keys()];
@@ -45,6 +59,14 @@ async function onNews(news: News) {
     toPeople(phones.keys(), news); // phones that never had it ignore this
   } else if (news.type === "person") {
     toPeople([news.person_id], { type: "help_changed" });
+  } else if (news.type === "notice") {
+    if (!phones.has(news.person_id)) return void pushNotice(news.id, news.person_id);
+    const [notice] = await sql`select ${noticeColumns} from notices n where n.id = ${news.id}`;
+    if (notice) toPeople([news.person_id], { type: "notice", notice });
+  } else if (news.type === "bell") {
+    for (const d of dashboards) if (news.ward_id === null ? d.super_admin : d.ward_id === news.ward_id) say(d.ws, { type: "bell" });
+  } else if (news.type === "municipality") {
+    for (const d of dashboards) say(d.ws, { type: "changed", what: "municipality" });
   } else if (news.type === "admin_changed") {
     for (const d of dashboards) if (d.super_admin) say(d.ws, news);
   } else {
@@ -67,6 +89,7 @@ export async function addPhone(ws: WebSocket, device: { id: string; person_id: s
     let m: { type?: string; id?: string };
     try { m = JSON.parse(String(raw)); } catch { return; }
     if (m.type === "here") await sql`update devices set last_seen_at = now() where id = ${device.id}`;
+    if (m.type === "got_notice" && /^[0-9a-f-]{36}$/.test(m.id ?? "")) await sql`update notices set delivered_at = now() where id = ${m.id!} and person_id = ${device.person_id} and delivered_at is null`;
     if (m.type === "got" && /^[0-9a-f-]{36}$/.test(m.id ?? "")) await markDelivered(m.id!, device.person_id);
   })().catch((e) => console.error("phone message:", (e as Error).message)));
   await sendMissed(phone);
@@ -77,6 +100,8 @@ async function sendMissed({ ws, person_id }: Phone) {
     select ${alertColumns} from recipients r join alerts a on a.id = r.alert_id
      where r.person_id = ${person_id} and r.delivered_at is null and a.cancelled_at is null and a.expires_at > now() order by a.created_at`;
   for (const alert of missed) say(ws, { type: "alert", alert });
+  const notices = await sql`select ${noticeColumns} from notices n where n.person_id = ${person_id} and n.delivered_at is null and n.created_at > now() - interval '3 days' order by n.created_at limit 5`;
+  for (const notice of notices) say(ws, { type: "notice", notice });
 }
 export async function markDelivered(alert_id: string, person_id: string) {
   const [changed] = await sql<{ ward_id: string }[]>`

@@ -1,10 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { deviceOf, newCode, newToken, sha, type Device } from "../auth.ts";
+import { checkPassword, deviceOf, hashPassword, newCode, newToken, sha, useLinkCode, useSmsCode, type Device } from "../auth.ts";
 import { config } from "../config.ts";
-import { sql } from "../db.ts";
+import { sql, type Sql } from "../db.ts";
+import { decodeDocument, DocumentInput, normalIdNumber, saveDocuments } from "../documents.ts";
 import { addressOf, AppError, notFound } from "../errors.ts";
 import { addPhone, alertColumns, announce, markDelivered } from "../live.ts";
+import { ITEM_WORDS, tellStaff } from "../notices.ts";
+import { placeNames, wardAt } from "../places.ts";
 import { normalPhone } from "../phone.ts";
 import { connected, sendSms } from "../senders.ts";
 import { latestVersion } from "../version.ts";
@@ -15,6 +18,20 @@ const special = z.array(z.enum(["child", "elderly", "pregnant", "disability", "i
 const Profile = z.object({
   name: z.string().trim().min(2).max(80), ward_id: id, area_id: id, members: z.number().int().min(1).max(50), special, language: z.enum(["ne", "en"]),
 });
+// Where somebody lives: any ward of Nepal. The tole is chosen from the ward's list, or typed where there is none.
+const Place = z.object({ municipality_id: z.number().int(), ward_number: z.number().int().min(1).max(99), area_id: id.nullish(), tole: z.string().trim().max(80).default("") });
+const Household = z.array(z.object({ name: z.string().trim().min(1).max(80), age: z.number().int().min(0).max(120).nullable(), special })).max(30);
+const Details = z.object({
+  name: z.string().trim().min(2).max(80), email: z.email().max(200).transform((e) => e.toLowerCase()).nullable(),
+  members: z.number().int().min(1).max(50), special, household: Household, language: z.enum(["ne", "en"]),
+}).partial();
+const password = z.string().min(6).max(200);
+const phoneInfo = { model: z.string().max(80).optional(), app_version: z.string().max(20).optional() };
+const Signup = Place.extend({
+  name: z.string().trim().min(2).max(80), phone, email: z.union([z.literal(""), z.email().max(200).transform((e) => e.toLowerCase())]).default(""), password,
+  language: z.enum(["ne", "en"]), code: z.string().max(6).default(""), ...phoneInfo,
+});
+const Kyc = z.object({ id_type: z.enum(["citizenship", "nid"]), id_number: z.string().trim().min(3).max(50), consent: z.literal(true), front: DocumentInput, back: DocumentInput.nullish() });
 const Register = Profile.extend({
   phone, code: z.string().max(6).optional(), link_code: z.string().max(6).optional(),
   model: z.string().max(80).optional(), app_version: z.string().max(20).optional(),
@@ -27,16 +44,37 @@ const Help = z.object({
 });
 const helpColumns = sql`h.id, h.kind, h.people_count, h.note, h.status, h.handled_by, h.qty, h.not_received, h.created_at, h.updated_at,
   h.lat, h.lng, h.accuracy, h.place_at,
-  (select name from organisations o where o.id = h.organisation_id) as organisation`;
+  h.acknowledged_at, (select name from organisations o where o.id = h.organisation_id) as organisation,
+  coalesce((select json_agg(json_build_object('from_ward', m.from_ward, 'body', m.body, 'at', m.at) order by m.id) from help_messages m where m.help_id = h.id), '[]') as messages`;
 
 // Without SMS a phone number cannot be proved. Then an app only sees what it asked for itself,
 // so typing someone else's number shows nothing about them.
 const own = (d: Device) => sql`h.person_id = ${d.person_id} and (${d.verified} or h.created_at >= ${d.since})`;
 
+// The old ward checked the identity, not the new one. Its copy of the papers goes too.
+async function forgetIdentity(tx: Sql, person_id: string, old_ward: string) {
+  await tx`update people set verification_status = 'unverified', verified_by = null, verified_at = null, verification_note = null, id_type = null, id_number = null where id = ${person_id}`;
+  await tx`delete from identity_documents where person_id = ${person_id}`;
+  await announce({ type: "changed", ward_id: old_ward, what: "people" }, tx);
+}
 const checkArea = async (ward_id: string, area_id: string) => {
   const [area] = await sql`select 1 from areas where id = ${area_id} and ward_id = ${ward_id}`;
   if (!area) throw notFound();
 };
+
+// One phone number, one phone: signing in on a new phone signs out the old one.
+async function addDevice(tx: Sql, person_id: string, since: Date | null, b: { model?: string; app_version?: string }) {
+  const token = newToken();
+  await tx`delete from devices where person_id = ${person_id}`;
+  await tx`insert into devices (person_id, token_hash, model, app_version, since) values (${person_id}, ${sha(token)}, ${b.model ?? null}, ${b.app_version ?? null}, ${since})`;
+  return token;
+}
+// Someone who joins during an alert must hear it too.
+const joinAlerts = (tx: Sql, person_id: string, ward_id: string, area_id: string | null) => tx`
+  insert into recipients (alert_id, person_id) select a.id, ${person_id} from alerts a
+   where a.ward_id = ${ward_id} and a.cancelled_at is null and a.expires_at > now() and (a.area_ids is null or ${area_id}::uuid = any(a.area_ids))
+  on conflict do nothing`;
+const perAddress = (max: number) => ({ config: { rateLimit: { max, timeWindow: "10 minutes", keyGenerator: addressOf } } });
 
 export async function appRoutes(app: FastifyInstance) {
   app.get("/config", async () => ({
@@ -80,6 +118,8 @@ export async function appRoutes(app: FastifyInstance) {
     const person_id = await sql.begin(async (tx) => {
       const [existing] = await tx<{ id: string; ward_id: string; verification_status: string; link_code_hash: Buffer | null; source: string }[]>`
         select id, ward_id, verification_status, link_code_hash, source from people where phone = ${b.phone} for update`;
+      const [account] = existing ? await tx`select 1 from people where id = ${existing.id} and password_hash is not null` : [];
+      if (account) throw new AppError(409, "PHONE_ALREADY_REGISTERED"); // has a password: sign in with it
       let matchedLink = false;
       if (existing && !connected.sms && (existing.verification_status === "verified" || existing.verification_status === "pending")) {
         // Claiming an ID-verified or pending web registration without SMS requires the one-time link code.
@@ -122,15 +162,145 @@ export async function appRoutes(app: FastifyInstance) {
     return { token, person_id };
   });
 
+  // ---------- accounts ----------
+  app.post("/signup", perAddress(60), async (req, reply) => {
+    const b = Signup.parse(req.body);
+    const [before] = await sql<{ id: string; phone: string; password_hash: string | null; verification_status: string }[]>`
+      select id, phone, password_hash, verification_status from people where phone = ${b.phone}`;
+    if (before?.password_hash) throw new AppError(409, "HAS_ACCOUNT");
+    if (b.email && (await sql`select 1 from people where email = ${b.email} and phone <> ${b.phone}`).length) throw new AppError(409, "EMAIL_TAKEN");
+    let proved = false;
+    if (connected.sms) {
+      if (!(await useSmsCode(b.phone, b.code))) throw new AppError(400, "WRONG_CODE");
+      proved = true;
+    } else if (before && (before.verification_status === "verified" || before.verification_status === "pending")) {
+      // The ward already knows this number. Without SMS only a code from the ward office shows whose it is.
+      if (!b.code) throw new AppError(409, "PHONE_ALREADY_REGISTERED");
+      if (!(await useLinkCode(before, b.code))) throw new AppError(400, "WRONG_CODE");
+      proved = true;
+    }
+    const password_hash = await hashPassword(b.password);
+    const token = await sql.begin(async (tx) => {
+      const ward_id = await wardAt(tx, b.municipality_id, b.ward_number);
+      if (b.area_id) await checkArea(ward_id, b.area_id);
+      const values = { ward_id, area_id: b.area_id ?? null, tole: b.area_id ? "" : b.tole, name: b.name, email: b.email || null, password_hash, phone_verified: proved, language: b.language, sample: false };
+      let person_id = before?.id;
+      if (person_id) {
+        const [old] = await tx<{ ward_id: string; password_hash: string | null }[]>`select ward_id, password_hash from people where id = ${person_id} for update`;
+        if (old?.password_hash) throw new AppError(409, "HAS_ACCOUNT");
+        await tx`update people set ${tx(values)}, history_since = now() where id = ${person_id}`;
+        if (old && old.ward_id !== ward_id) await forgetIdentity(tx, person_id, old.ward_id);
+      } else {
+        const [made] = await tx<{ id: string }[]>`insert into people ${tx({ ...values, phone: b.phone, source: "app" })} on conflict (phone) do nothing returning id`;
+        if (!made) throw new AppError(409, "HAS_ACCOUNT");
+        person_id = made.id;
+        await tx`update people set history_since = now() where id = ${person_id}`;
+      }
+      const token = await addDevice(tx, person_id, null, b);
+      await joinAlerts(tx, person_id, ward_id, values.area_id);
+      await announce({ type: "changed", ward_id, what: "people" }, tx);
+      return token;
+    });
+    reply.status(201);
+    return { token };
+  });
+
+  app.post("/login", perAddress(20), async (req) => {
+    const b = z.object({ login: z.string().trim().max(200), password: z.string().max(200), ...phoneInfo }).parse(req.body);
+    const number = normalPhone(b.login);
+    const [p] = await sql<{ id: string; password_hash: string | null; history_since: Date | null }[]>`
+      select id, password_hash, history_since from people where ${number ? sql`phone = ${number}` : sql`email = ${b.login.toLowerCase()}`}`;
+    if (!(await checkPassword(b.password, p?.password_hash ?? undefined))) throw new AppError(401, "WRONG_LOGIN");
+    return { token: await sql.begin((tx) => addDevice(tx, p.id, p.history_since, b)) };
+  });
+
+  // Forgotten: a code by SMS, or from the ward office when SMS is not connected.
+  app.post("/password/reset", perAddress(20), async (req) => {
+    const b = z.object({ phone, code: z.string().trim().length(6), password, ...phoneInfo }).parse(req.body);
+    const [p] = await sql<{ id: string; phone: string; history_since: Date | null }[]>`select id, phone, history_since from people where phone = ${b.phone}`;
+    if (!((connected.sms && await useSmsCode(b.phone, b.code)) || (p && await useLinkCode(p, b.code))) || !p) throw new AppError(400, "WRONG_CODE");
+    const password_hash = await hashPassword(b.password);
+    return { token: await sql.begin(async (tx) => {
+      await tx`update people set password_hash = ${password_hash}, phone_verified = true, history_since = coalesce(history_since, now()) where id = ${p.id}`;
+      return addDevice(tx, p.id, p.history_since, b);
+    }) };
+  });
+  // For somebody who joined with an older app, or who wants another one.
+  app.post("/password", { config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req) => {
+    const d = await deviceOf(req);
+    const b = z.object({ old: z.string().max(200).default(""), new: password }).parse(req.body);
+    const [p] = await sql<{ password_hash: string | null }[]>`select password_hash from people where id = ${d.person_id}`;
+    if (p.password_hash && !(await checkPassword(b.old, p.password_hash))) throw new AppError(400, "WRONG_LOGIN");
+    await sql`update people set password_hash = ${await hashPassword(b.new)}, history_since = coalesce(history_since, ${d.since}) where id = ${d.person_id}`;
+    return { ok: true };
+  });
+
+  // ---------- my details ----------
+  app.patch("/profile", async (req) => {
+    const d = await deviceOf(req);
+    const b = Details.parse(req.body);
+    const given = Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined));
+    if (!Object.keys(given).length) return { ok: true };
+    if (b.email && (await sql`select 1 from people where email = ${b.email} and id <> ${d.person_id}`).length) throw new AppError(409, "EMAIL_TAKEN");
+    await sql`update people set ${sql({ ...given, ...(b.household ? { household: sql.json(b.household as never) } : {}) } as Record<string, never>)} where id = ${d.person_id}`;
+    await announce({ type: "changed", ward_id: d.ward_id, what: "people" });
+    return { ok: true };
+  });
+  app.put("/place", async (req) => {
+    const d = await deviceOf(req);
+    const b = Place.parse(req.body);
+    await sql.begin(async (tx) => {
+      const ward_id = await wardAt(tx, b.municipality_id, b.ward_number);
+      if (b.area_id) await checkArea(ward_id, b.area_id);
+      await tx`update people set ward_id = ${ward_id}, area_id = ${b.area_id ?? null}, tole = ${b.area_id ? "" : b.tole} where id = ${d.person_id}`;
+      if (ward_id !== d.ward_id) { await forgetIdentity(tx, d.person_id, d.ward_id); await joinAlerts(tx, d.person_id, ward_id, b.area_id ?? null); }
+      await announce({ type: "changed", ward_id, what: "people" }, tx);
+    });
+    return { ok: true };
+  });
+  app.put("/photo", { config: { rateLimit: { max: 20, timeWindow: "10 minutes" } } }, async (req) => {
+    const d = await deviceOf(req);
+    const { bytes } = decodeDocument({ mime: "image/jpeg", data: z.object({ data: z.string().min(16).max(700_000) }).parse(req.body).data });
+    await sql`insert into person_photos (person_id, jpeg) values (${d.person_id}, ${bytes}) on conflict (person_id) do update set jpeg = excluded.jpeg, updated_at = now()`;
+    await announce({ type: "changed", ward_id: d.ward_id, what: "people" });
+    return { ok: true };
+  });
+  app.get("/photo", async (req, reply) => {
+    const d = await deviceOf(req);
+    const [photo] = await sql<{ jpeg: Buffer }[]>`select jpeg from person_photos where person_id = ${d.person_id}`;
+    if (!photo) throw notFound();
+    return reply.type("image/jpeg").send(photo.jpeg);
+  });
+  // KYC: citizenship or national ID. The ward office looks at it and decides.
+  app.post("/kyc", { bodyLimit: 12 * 1024 * 1024, config: { rateLimit: { max: 10, timeWindow: "10 minutes" } } }, async (req) => {
+    const d = await deviceOf(req);
+    const b = Kyc.parse(req.body);
+    const front = decodeDocument(b.front), back = b.back ? decodeDocument(b.back) : null;
+    await sql.begin(async (tx) => {
+      const [p] = await tx<{ name: string }[]>`
+        update people set id_type = ${b.id_type}, id_number = ${normalIdNumber(b.id_number)}, verification_status = 'pending',
+               verification_note = null, verified_by = null, verified_at = null, consent_at = now()
+         where id = ${d.person_id} and verification_status <> 'verified' returning name`;
+      if (!p) throw new AppError(409, "ALREADY_CHANGED");
+      if (!back) await tx`delete from identity_documents where person_id = ${d.person_id} and side = 'back'`;
+      await saveDocuments(tx, d.person_id, d.ward_id, front, back);
+      await tellStaff(tx, d.ward_id, { title_ne: "नयाँ परिचय जाँच बाँकी", title_en: "A new identity to check", body: p.name, link: "/people?verification=pending" });
+      await announce({ type: "changed", ward_id: d.ward_id, what: "people" }, tx);
+    });
+    return { ok: true };
+  });
+
   // Everything the first screen shows, in one answer.
   app.get("/home", async (req) => {
     const d = await deviceOf(req);
     const [me] = await sql`
       select p.id, p.name, p.phone, p.members, p.special, p.language, p.ward_id, p.area_id,
-             p.verification_status, p.id_type, p.verified_at, p.verification_note,
+             p.verification_status, p.id_type, right(p.id_number, 4) as id_end, p.verified_at, p.verification_note,
+             p.email, p.tole, p.household, p.password_hash is not null as has_password, p.created_at,
+             (select updated_at from person_photos f where f.person_id = p.id) as photo_at,
              a.name_ne as area_ne, a.name_en as area_en
         from people p left join areas a on a.id = p.area_id where p.id = ${d.person_id}`;
-    const [ward] = await sql`select id, ward_number, name_ne, name_en, phone, lat, lng, risk_level, risk, risk_at, forecast, forecast_at from wards where id = ${d.ward_id}`;
+    const [ward] = await sql`select id, status, municipality_id, ward_number, name_ne, name_en, phone, lat, lng, risk_level, risk, risk_at, forecast, forecast_at from wards where id = ${d.ward_id}`;
     const rivers = await sql`
       select s.id, s.name, s.value, s.warning_level, s.danger_level, s.measured_at,
              s.measured_at < now() - interval '3 hours' as old,
@@ -144,7 +314,7 @@ export async function appRoutes(app: FastifyInstance) {
     const help = await sql`select ${helpColumns} from help_requests h where ${own(d)} order by h.created_at desc limit 50`;
     const shelters = await sql`select id, name_ne, name_en, lat, lng, capacity from shelters where ward_id = ${d.ward_id} order by name_en`;
     const contacts = await sql`select id, name_ne, name_en, phone from contacts where ward_id = ${d.ward_id} order by sort, name_en`;
-    return { me, ward, rivers, alerts, help, shelters, contacts, now: new Date() };
+    return { me, ward, place: placeNames(ward.municipality_id), rivers, alerts, help, shelters, contacts, now: new Date() };
   });
 
   app.patch("/me", async (req) => {
@@ -224,7 +394,10 @@ export async function appRoutes(app: FastifyInstance) {
   app.post("/help", { config: { rateLimit: { max: 30, timeWindow: "10 minutes" } } }, async (req, reply) => {
     const d = await deviceOf(req);
     const b = Help.parse(req.body);
+    const [ward] = await sql<{ status: string }[]>`select status from wards where id = ${d.ward_id}`;
+    if (ward.status !== "approved") throw new AppError(409, "WARD_NOT_JOINED"); // nobody would read it
     await sql.begin(async (tx) => {
+      const [again] = await tx`select 1 from help_requests where id = ${b.id}`;
       await tx`
         insert into help_requests (id, ward_id, person_id, alert_id, kind, people_count, note, lat, lng, accuracy, place_at)
         values (${b.id}, ${d.ward_id}, ${d.person_id}, ${b.alert_id ?? null}, ${b.kind}, ${b.people_count}, ${b.note}, ${b.lat ?? null}, ${b.lng ?? null}, ${b.accuracy ?? null},
@@ -234,6 +407,11 @@ export async function appRoutes(app: FastifyInstance) {
          where help_requests.person_id = excluded.person_id and help_requests.status in ('new','on_the_way')
            and (${d.verified} or help_requests.created_at >= ${d.since})
            and excluded.lat is not null and excluded.lng is not null and excluded.place_at > coalesce(help_requests.place_at, '-infinity')`;
+      if (!again) {
+        const [p] = await tx<{ name: string }[]>`select name from people where id = ${d.person_id}`;
+        const [ne, en] = ITEM_WORDS[b.kind];
+        await tellStaff(tx, d.ward_id, { level: b.kind === "rescue" || b.kind === "medical" ? "danger" : "warning", title_ne: `मद्दत चाहियो: ${ne}`, title_en: `Help needed: ${en}`, body: `${p.name}, ${b.people_count}`, link: "/help" });
+      }
       await announce({ type: "changed", ward_id: d.ward_id, what: "help" }, tx);
     });
     reply.status(201);
@@ -255,6 +433,18 @@ export async function appRoutes(app: FastifyInstance) {
     const done = await sql`update help_requests h set status = 'cancelled', updated_at = now() where h.id = ${id.parse(req.params.id)} and ${own(d)} and h.status = 'new'`;
     if (!done.count) throw new AppError(409, "ALREADY_CHANGED");
     await announce({ type: "changed", ward_id: d.ward_id, what: "help" });
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>("/help/:id/messages", { config: { rateLimit: { max: 30, timeWindow: "10 minutes" } } }, async (req, reply) => {
+    const d = await deviceOf(req);
+    const { body } = z.object({ body: z.string().trim().min(1).max(500) }).parse(req.body);
+    const done = await sql`insert into help_messages (help_id, from_ward, body) select h.id, false, ${body} from help_requests h where h.id = ${id.parse(req.params.id)} and ${own(d)}`;
+    if (!done.count) throw notFound();
+    const [p] = await sql<{ name: string }[]>`select name from people where id = ${d.person_id}`;
+    await tellStaff(sql, d.ward_id, { title_ne: `${p.name} को सन्देश`, title_en: `Message from ${p.name}`, body, link: "/help" });
+    await announce({ type: "changed", ward_id: d.ward_id, what: "help" });
+    reply.status(201);
     return { ok: true };
   });
 

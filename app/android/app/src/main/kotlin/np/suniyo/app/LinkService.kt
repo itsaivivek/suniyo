@@ -42,17 +42,21 @@ class LinkService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-    override fun onCreate() {
-        super.onCreate()
+    private fun showNote() {
         val ne = Store(this).language == "ne"
         val note = NotificationCompat.Builder(this, "link").setSmallIcon(R.drawable.ic_notice).setOngoing(true).setSilent(true).setShowWhen(false)
             .setContentTitle(if (ne) "वडाको सूचना सुन्दैछ" else "Listening for ward alerts").setPriority(NotificationCompat.PRIORITY_MIN)
             .setContentIntent(PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build()
         ServiceCompat.startForeground(this, NOTE, note, if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+    }
+    override fun onCreate() {
+        super.onCreate()
+        showNote()
         (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).registerDefaultNetworkCallback(network)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         WakeReceiver.schedule(this)
+        showNote() // again, because the language can have changed
         if (!online) reconnect(0)
         thread { runCatching { Updates.check(applicationContext) } } // here after every start, and every 15 minutes
         return START_STICKY
@@ -109,6 +113,11 @@ class LinkService : Service() {
                 AlertCenter.show(applicationContext, alert)
                 ws.send(JSONObject().put("type", "got").put("id", alert.getString("id")).toString()) // tells the ward it reached this phone
             }
+            "notice" -> {
+                val notice = news.getJSONObject("notice")
+                AlertCenter.notice(applicationContext, notice)
+                ws.send(JSONObject().put("type", "got_notice").put("id", notice.getString("id")).toString())
+            }
             "hello" -> ws.send(JSONObject().put("type", "here").toString())
             "alert_cancelled" -> { AlertCenter.close(applicationContext, news.getString("id")); AlertCenter.tell(news) }
             else -> AlertCenter.tell(news)
@@ -145,6 +154,7 @@ class WakeReceiver : BroadcastReceiver() {
 class PushService : FirebaseMessagingService() {
     override fun onNewToken(token: String) { Server.pushToken(this, token) }
     override fun onMessageReceived(message: RemoteMessage) {
+        message.data["notice"]?.let { runCatching { AlertCenter.notice(applicationContext, JSONObject(it)) }; LinkService.start(applicationContext); return }
         val alert = message.data["alert"]?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return
         AlertCenter.show(applicationContext, alert)
         ReplyReceiver.answer(applicationContext, alert.getString("id"), "got")

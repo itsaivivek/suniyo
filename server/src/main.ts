@@ -3,11 +3,13 @@ import { config } from "./config.ts";
 import { migrate, sql } from "./db.ts";
 import { addJob, startJobs, stopJobs } from "./jobs.ts";
 import { startLive, stopLive } from "./live.ts";
+import { placeOldWards } from "./places.ts";
 import { firstStart } from "./sample.ts";
 import { connected } from "./senders.ts";
 
 await migrate();
 await firstStart();
+await placeOldWards();
 await startJobs();
 const app = config.web ? await buildApp() : null;
 if (app) {

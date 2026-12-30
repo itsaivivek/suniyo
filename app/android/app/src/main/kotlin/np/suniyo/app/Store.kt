@@ -18,6 +18,8 @@ class Store(context: Context) {
     var builtIn: String? get() = text("built_in"); set(v) = put("built_in", v)    // address inside the installed version of the app
     var token: String? get() = text("token"); set(v) = put("token", v)
     var language: String get() = text("language") ?: "ne"; set(v) = put("language", v)
+    var theme: String get() = text("theme") ?: "system"; set(v) = put("theme", v)  // system, light, dark
+    var intro: String? get() = text("intro"); set(v) = put("intro", v)              // the first pages were shown
     var home: String? get() = text("home"); set(v) = put("home", v)               // last answer of the server, for when there is no network
     var waitingHelp: String? get() = text("waiting_help"); set(v) = put("waiting_help", v)
     var firebase: String? get() = text("firebase"); set(v) = put("firebase", v)

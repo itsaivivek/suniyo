@@ -68,12 +68,27 @@ export async function superAdminOf(req: FastifyRequest): Promise<Staff> {
 
 // ---------- the app: a token kept on the phone ----------
 export interface Device { id: string; person_id: string; ward_id: string; area_id: string | null; since: Date; verified: boolean }
+/** A 6-digit code from the ward office. Five wrong tries and it is worth nothing, so it cannot be guessed. */
+export async function useLinkCode(person: { id: string; phone: string }, code: string): Promise<boolean> {
+  const [row] = await sql<{ right: boolean }[]>`
+    update people set link_code_tries = link_code_tries + 1 where id = ${person.id} and link_code_hash is not null and link_code_tries < 5
+    returning link_code_hash = ${sha(person.phone + code.trim())} as right`;
+  if (row?.right) await sql`update people set link_code_hash = null, link_code_tries = 0 where id = ${person.id}`;
+  return !!row?.right;
+}
+export async function useSmsCode(phone: string, code: string): Promise<boolean> {
+  const [row] = await sql<{ right: boolean }[]>`
+    update phone_codes set tries = tries + 1 where phone = ${phone} and expires_at > now() and tries < 5
+    returning code_hash = ${sha(phone + code.trim())} as right`;
+  if (row?.right) await sql`delete from phone_codes where phone = ${phone}`;
+  return !!row?.right;
+}
 export async function deviceOf(req: FastifyRequest): Promise<Device> {
   const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
   const [device] = token ? await sql<Device[]>`
     update devices d set last_seen_at = now() from people p
      where d.token_hash = ${sha(token)} and p.id = d.person_id
-    returning d.id, d.person_id, p.ward_id, p.area_id, d.created_at as since, p.phone_verified as verified` : [];
+    returning d.id, d.person_id, p.ward_id, p.area_id, coalesce(d.since, d.created_at) as since, p.phone_verified as verified` : [];
   if (!device) throw new AppError(401, "REGISTER");
   return device;
 }
