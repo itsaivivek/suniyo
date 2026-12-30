@@ -1,13 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Building2, UserCheck } from "lucide-react";
+import { Building2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api.ts";
-import { Button, Field, Problem } from "../ui.tsx";
+import { Button, Field, LookButtons, Problem } from "../ui.tsx";
 import { useWords } from "../words.tsx";
 
 export function Login() {
-  const { t, lang, setLang } = useWords();
+  const { t } = useWords();
   const client = useQueryClient();
   const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<unknown>(null);
   async function submit(e: React.FormEvent) {
@@ -23,6 +23,7 @@ export function Login() {
   return (
     <main className="grid min-h-dvh place-items-center p-4">
       <div className="w-full max-w-sm space-y-4">
+        <div className="flex justify-end gap-2"><LookButtons /></div>
         <form onSubmit={submit} className="glass space-y-4 rounded-[2rem] p-7">
           <div className="flex items-center gap-3">
             <img src="/icon.svg" alt="" className="size-14" />
@@ -35,7 +36,6 @@ export function Login() {
           <Field label={t("पासवर्ड", "Password")}><input className="field" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
           <Problem error={error} />
           <Button type="submit" disabled={busy} className="w-full">{t("भित्र जानुहोस्", "Sign in")}</Button>
-          <button type="button" onClick={() => setLang(lang === "ne" ? "en" : "ne")} className="block w-full py-1 text-center font-medium text-accent">{lang === "ne" ? "English" : "नेपाली"}</button>
         </form>
 
         <div className="glass space-y-2 rounded-3xl p-4 text-sm">
@@ -43,10 +43,7 @@ export function Login() {
             <Building2 size={19} className="shrink-0 text-accent" />
             <span>{t("नयाँ वडा दर्ता गर्नुहोस्", "Register your ward")}</span>
           </Link>
-          <Link to="/register" className="flex min-h-11 items-center gap-3 rounded-2xl px-3 font-semibold hover:bg-press">
-            <UserCheck size={19} className="shrink-0 text-safe" />
-            <span>{t("नागरिक दर्ता (नागरिकता / NID)", "Citizen registration (Citizenship / NID)")}</span>
-          </Link>
+          <p className="px-3 pb-1 text-soft">{t("नागरिकले सुनियो एपबाट खाता खोल्नुहोस्:", "Residents create their account in the Suniyo app:")} <a className="font-semibold text-accent" href="/get">{t("एप लिनुहोस्", "get the app")}</a></p>
         </div>
       </div>
     </main>

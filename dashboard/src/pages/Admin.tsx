@@ -1,12 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, CheckCircle2, CircleCheck, CircleDashed, Clock, Megaphone, ShieldCheck, Smartphone, Trash2, Users, XCircle } from "lucide-react";
+import { Building2, CheckCircle2, CircleCheck, CircleDashed, Clock, Megaphone, Send, ShieldCheck, Smartphone, Trash2, Users, XCircle } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
-import { adminApi, api, type AdminOverview, type WardStatus, type WardSummary } from "../api.ts";
+import { adminApi, api, type AdminOverview, type HelpStatus, type Kind, type Special, type VerificationStatus, type WardStatus, type WardSummary } from "../api.ts";
 import { Button, Card, Empty, Field, Problem, Segments, Sheet, Tag, useMe, Wait } from "../ui.tsx";
-import { dayClock, RISK, useWords, WARD_STATUS, wardLabel } from "../words.tsx";
+import { dayClock, HELP, KIND, RISK, SPECIAL, useWords, VERIFICATION, WARD_STATUS, wardLabel } from "../words.tsx";
+import { Message } from "./Readiness.tsx";
 
 const STATUS_BADGE: Record<WardStatus, string> = {
+  open: "bg-press text-soft",
   pending: "bg-fill-warning text-white",
   approved: "bg-fill-safe text-white",
   rejected: "bg-fill-danger text-white",
@@ -29,10 +31,7 @@ export function AdminOverviewPage() {
 
   return (
     <div className="space-y-5">
-      <div className="px-1">
-        <p className="text-sm font-medium text-soft">{t("नगरपालिका सुपर एडमिन", "Municipality super admin")}</p>
-        <h1 className="text-2xl">{data.municipality}</h1>
-      </div>
+      <h1 className="px-1 text-2xl">{data.municipality}</h1>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map(({ to, icon: Icon, n, label, sub, hot }) => (
@@ -140,6 +139,7 @@ export function AdminWardsPage() {
               { value: "approved", text: t("स्वीकृत", "Approved") },
               { value: "suspended", text: t("निलम्बित", "Suspended") },
               { value: "rejected", text: t("अस्वीकृत", "Rejected") },
+              { value: "open", text: t("नजोडिएका", "Not joined") },
             ]}
           />
         </div>
@@ -178,13 +178,15 @@ export function AdminWardsPage() {
 function WardReviewSheet({ ward, onClose }: { ward: WardSummary; onClose: () => void }) {
   const { t, lang } = useWords();
   const client = useQueryClient();
-  const [note, setNote] = useState(ward.review_note ?? "");
+  const [note, setNote] = useState(ward.review_note ?? ""), [writing, setWriting] = useState(false);
   const detail = useQuery({
     queryKey: ["admin-ward", ward.id],
     queryFn: () => adminApi.get<{
       ward: WardSummary;
       staff: { id: string; name: string; email: string; phone: string | null; role: string }[];
       areas: { id: string; name_ne: string; name_en: string; flood_risk: string }[];
+      people: WardPerson[];
+      help: { kind: Kind; status: HelpStatus; n: number }[];
     }>(`/wards/${ward.id}`),
   });
   const refresh = async () => {
@@ -203,6 +205,7 @@ function WardReviewSheet({ ward, onClose }: { ward: WardSummary; onClose: () => 
 
   return (
     <Sheet wide title={wardLabel(ward, lang)} onClose={onClose}>
+      {writing && <Message to={ward} onClose={() => setWriting(false)} />}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <span className={`rounded-full px-3 py-0.5 text-sm font-semibold ${STATUS_BADGE[ward.status]}`}>{t(...WARD_STATUS[ward.status])}</span>
@@ -215,6 +218,10 @@ function WardReviewSheet({ ward, onClose }: { ward: WardSummary; onClose: () => 
           <div><dt className="text-soft">{t("सम्पर्क व्यक्ति", "Contact person")}</dt><dd className="font-semibold">{ward.contact_name ?? "–"} ({ward.contact_email ?? "–"})</dd></div>
           <div><dt className="text-soft">{t("निर्देशाङ्क", "Coordinates")}</dt><dd className="font-semibold tabular-nums">{ward.lat.toFixed(4)}, {ward.lng.toFixed(4)}</dd></div>
           <div><dt className="text-soft">{t("घर / प्रमाणित / प्रमाणित एप", "Homes / Verified / Verified App")}</dt><dd className="font-semibold tabular-nums">{ward.people_count} / {ward.verified_count} / {ward.verified_app_users_count}</dd></div>
+          {ward.profile.chairperson && <div><dt className="text-soft">{t("वडा अध्यक्ष / सचिव", "Chairperson / secretary")}</dt><dd className="font-semibold">{ward.profile.chairperson}{ward.profile.secretary && ` / ${ward.profile.secretary}`}</dd></div>}
+          {(ward.profile.population || ward.profile.households) && <div><dt className="text-soft">{t("जनसङ्ख्या / घर", "Population / homes")}</dt><dd className="font-semibold tabular-nums">{ward.profile.population ?? "–"} / {ward.profile.households ?? "–"}</dd></div>}
+          {(ward.profile.river || ward.profile.shelter) && <div><dt className="text-soft">{t("नदी / सुरक्षित ठाउँ", "River / safe place")}</dt><dd className="font-semibold">{ward.profile.river || "–"} / {ward.profile.shelter || "–"}</dd></div>}
+          {ward.profile.risk_note && <div className="sm:col-span-2"><dt className="text-soft">{t("बाढीले पहिला असर गर्ने ठाउँ", "Where a flood hits first")}</dt><dd className="font-semibold">{ward.profile.risk_note}</dd></div>}
           <div><dt className="text-soft">{t("टोल / कर्मचारी", "Toles / Staff")}</dt><dd className="font-semibold tabular-nums">{ward.areas_count} / {ward.staff_count}</dd></div>
         </dl>
 
@@ -232,9 +239,13 @@ function WardReviewSheet({ ward, onClose }: { ward: WardSummary; onClose: () => 
           </div>
         )}
 
-        <Field label={t("समीक्षा टिप्पणी (अस्वीकार/निलम्बनको कारण)", "Review note (reason for reject/suspend)")}>
+        {detail.data && detail.data.areas.length > 0 && <p className="text-sm"><b>{t("टोलहरू", "Toles")}:</b> {detail.data.areas.map((a) => t(a.name_ne, a.name_en)).join(", ")}</p>}
+        {detail.data && detail.data.help.length > 0 && <p className="text-sm"><b>{t("मद्दत माग", "Help requests")}:</b> {detail.data.help.map((h) => `${t(...KIND[h.kind])}: ${t(...HELP[h.status])} ${h.n}`).join(", ")}</p>}
+        {detail.data && detail.data.people.length > 0 && <WardPeople people={detail.data.people} />}
+
+        {ward.status !== "open" && <Field label={t("समीक्षा टिप्पणी (अस्वीकार/निलम्बनको कारण)", "Review note (reason for reject/suspend)")}>
           <textarea className="field" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
-        </Field>
+        </Field>}
 
         <Problem error={review.error ?? remove.error} />
 
@@ -244,6 +255,7 @@ function WardReviewSheet({ ward, onClose }: { ward: WardSummary; onClose: () => 
               <Trash2 size={16} />{t("अस्वीकृत दर्ता मेटाउनुहोस्", "Delete rejected")}
             </Button>
           )}
+          {ward.status === "approved" && <Button look="plain" className="mr-auto" onClick={() => setWriting(true)}><Send size={16} />{t("सन्देश पठाउनुहोस्", "Send a message")}</Button>}
           {ward.status === "approved" && (
             <Button look="danger" disabled={review.isPending} onClick={() => review.mutate("suspend")}>
               <XCircle size={17} />{t("निलम्बन गर्नुहोस्", "Suspend")}
@@ -254,7 +266,7 @@ function WardReviewSheet({ ward, onClose }: { ward: WardSummary; onClose: () => 
               <XCircle size={17} />{t("अस्वीकृत गर्नुहोस्", "Reject")}
             </Button>
           )}
-          {ward.status !== "approved" && (
+          {ward.status !== "approved" && ward.status !== "open" && (
             <Button look="safe" disabled={review.isPending} onClick={() => review.mutate("approve")}>
               <CheckCircle2 size={17} />{t("स्वीकृत गर्नुहोस्", "Approve ward")}
             </Button>
@@ -262,6 +274,22 @@ function WardReviewSheet({ ward, onClose }: { ward: WardSummary; onClose: () => 
         </div>
       </div>
     </Sheet>
+  );
+}
+
+interface WardPerson { id: string; name: string; phone: string; members: number; special: Special[]; verification_status: VerificationStatus; sample: boolean; tole: string; area_ne: string | null; area_en: string | null; with_app: boolean }
+function WardPeople({ people }: { people: WardPerson[] }) {
+  const { t, area } = useWords();
+  const [q, setQ] = useState("");
+  const found = people.filter((p) => `${p.name} ${p.phone} ${p.tole} ${p.area_ne} ${p.area_en}`.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <details className="rounded-2xl border border-line px-3 py-2" open={people.length <= 20}>
+      <summary className="font-semibold">{t(`वडाका मानिस (${people.length} घर)`, `People of the ward (${people.length} homes)`)}</summary>
+      {people.length > 8 && <input className="field my-2" type="search" placeholder={t("नाम, नम्बर वा टोल", "Name, number or tole")} aria-label={t("खोज्नुहोस्", "Search")} value={q} onChange={(e) => setQ(e.target.value)} />}
+      <ul className="max-h-72 divide-y divide-line overflow-y-auto text-sm">{found.map((p) => (
+        <li key={p.id} className="flex flex-wrap items-baseline justify-between gap-x-3 py-2"><span><b>{p.name}</b>, {area(p)}, {t(`${p.members} जना`, `${p.members} people`)}{p.special.length > 0 && <span className="text-soft">. {p.special.map((s) => t(...SPECIAL[s])).join(", ")}</span>}</span>
+          <span className="flex gap-3"><span className={p.with_app ? "text-safe" : "text-soft"}>{p.with_app ? t("एप छ", "Has app") : t("एप छैन", "No app")}</span><span className={p.verification_status === "verified" ? "font-semibold text-safe" : p.verification_status === "pending" ? "font-semibold text-warning" : "text-soft"}>{t(...VERIFICATION[p.verification_status])}</span></span></li>))}</ul>
+    </details>
   );
 }
 

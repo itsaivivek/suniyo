@@ -270,6 +270,7 @@ function VerifySheet({ person, areas, onClose }: { person: Person; areas: Area[]
     <Sheet wide title={t(`${person.name} — वडा प्रमाणीकरण`, `${person.name} — Resident verification`)} onClose={onClose}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
+          {person.has_photo && <img src={`/api/ward/people/${person.id}/photo`} alt="" className="size-16 rounded-full object-cover" />}
           <span className={`rounded-full px-3 py-0.5 text-sm font-semibold ${VERIFY_BADGE[person.verification_status]}`}>{t(...VERIFICATION[person.verification_status])}</span>
           <span className="text-sm text-soft">{person.with_app ? t("एप इन्स्टल छ", "App installed") : t("एप छैन", "No app yet")}</span>
           <span className="text-sm text-soft tabular-nums">{person.phone}</span>
@@ -277,7 +278,9 @@ function VerifySheet({ person, areas, onClose }: { person: Person; areas: Area[]
 
         <dl className="grid gap-3 rounded-2xl border border-line bg-field p-3.5 text-sm sm:grid-cols-2">
           <div><dt className="text-soft">{t("कागजात", "Document")}</dt><dd className="font-semibold">{person.id_type ? `${t(...ID_TYPE[person.id_type])} (${person.id_number ?? "–"})` : t("अपलोड गरिएको छैन", "Not uploaded")}</dd></div>
-          <div><dt className="text-soft">{t("ठेगाना / चिनारी", "Address / Landmark")}</dt><dd className="font-semibold">{person.address_note || "–"}</dd></div>
+          {person.email && <div><dt className="text-soft">{t("इमेल", "Email")}</dt><dd className="font-semibold">{person.email}</dd></div>}
+          <div className="sm:col-span-2"><dt className="text-soft">{t("घरमा", "At home")}</dt><dd className="font-semibold">{t(`${person.members} जना`, `${person.members} people`)}{person.household.length > 0 && `: ${person.household.map((h) => [h.name, h.age !== null && t(`${h.age} वर्ष`, `${h.age} years`), ...h.special.map((x) => t(...SPECIAL[x]))].filter(Boolean).join(", ")).join("; ")}`}</dd></div>
+          <div><dt className="text-soft">{t("ठेगाना / चिनारी", "Address / Landmark")}</dt><dd className="font-semibold">{[person.tole, person.address_note].filter(Boolean).join(", ") || "–"}</dd></div>
         </dl>
 
         {(person.has_front_doc || person.has_back_doc) ? (
@@ -297,9 +300,9 @@ function VerifySheet({ person, areas, onClose }: { person: Person; areas: Area[]
             </select>
           </Field>
           <div className="flex flex-col justify-end gap-1">
-            {!person.with_app && (
+            {(
               <Button look="plain" className="min-h-10" disabled={issueCode.isPending} onClick={() => issueCode.mutate()}>
-                <KeyRound size={16} />{t("नयाँ एप लिङ्क कोड दिनुहोस्", "Issue app link code")}
+                <KeyRound size={16} />{t("एपको कोड दिनुहोस् (पासवर्ड बिर्से)", "Give an app code (forgotten password)")}
               </Button>
             )}
             {issuedCode && <span className="text-sm font-semibold text-accent tabular-nums">{t("कोड", "Code")}: {issuedCode}</span>}
@@ -376,7 +379,6 @@ export function AppCode() {
   const me = useMe();
   if (!me.data) return null;
   const link = `${me.data.public_url}/get`;
-  const registerLink = `${me.data.public_url}/register`;
   return (
     <Card>
       <div className="grid gap-5 md:grid-cols-2">
@@ -389,14 +391,7 @@ export function AppCode() {
             {!me.data.app_ready && <p className="text-xs font-medium text-warning">{t("एपको फाइल अझै राखिएको छैन।", "The app file is not there yet.")}</p>}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-4 md:border-l md:border-line md:pl-5">
-          <QRCodeSVG value={registerLink} size={108} marginSize={2} className="rounded-2xl" title={t("नागरिक दर्ता कोड", "Citizen registration code")} />
-          <div className="min-w-44 flex-1">
-            <h2 className="text-base font-bold">{t("नागरिक दर्ता QR (नागरिकता/NID)", "Citizen registration QR")}</h2>
-            <p className="text-sm text-soft">{t("बासिन्दाहरूले कागजात अपलोड गरी वडामा प्रमाणित हुन सक्छन्।", "Residents can upload Citizenship/NID for ward verification.")}</p>
-            <a className="break-all text-sm text-accent" href={registerLink} target="_blank" rel="noreferrer">{registerLink}</a>
-          </div>
-        </div>
+        <p className="self-center md:border-l md:border-line md:pl-5">{t("नागरिकले एपमै खाता खोल्छन् र नागरिकता वा NID को फोटो पठाउँछन्। यहाँ जाँचेर प्रमाणित गर्नुहोस्।", "Residents create their account and send a photo of their citizenship or NID in the app. Check it here.")}</p>
       </div>
     </Card>
   );

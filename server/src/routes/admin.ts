@@ -62,7 +62,8 @@ export async function adminRoutes(app: FastifyInstance) {
       select (select count(*)::int from alerts al join wards w on w.id = al.ward_id where w.status = 'approved' and al.cancelled_at is null and al.expires_at > now()) as active_alerts,
              (select count(*)::int from help_requests h join wards w on w.id = h.ward_id where w.status = 'approved' and h.status = 'new') as open_help,
              (select count(*)::int from help_requests h join wards w on w.id = h.ward_id where w.status = 'approved' and h.status = 'new' and h.kind in ('rescue','medical')) as urgent_help,
-             (select count(*)::int from campaigns c join wards w on w.id = c.ward_id where w.status = 'approved') as campaigns`;
+             (select count(*)::int from campaigns c join wards w on w.id = c.ward_id where w.status = 'approved') as campaigns,
+             (select count(*)::int from service_requests where status = 'new') as new_services`;
     return {
       municipality: config.municipality,
       wards: wardCounts,

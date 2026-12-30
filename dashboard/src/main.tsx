@@ -9,12 +9,17 @@ import { Help } from "./pages/Help.tsx";
 import { NewAlert } from "./pages/NewAlert.tsx";
 import { Overview } from "./pages/Overview.tsx";
 import { People } from "./pages/People.tsx";
-import { ResidentRegister, VerifyIdPage } from "./pages/ResidentRegister.tsx";
+import { Readiness } from "./pages/Readiness.tsx";
+import { Requests, Services } from "./pages/Services.tsx";
 import { Rivers } from "./pages/Rivers.tsx";
 import { Settings } from "./pages/Settings.tsx";
+import { Supplies } from "./pages/Supplies.tsx";
+import { VerifyIdPage } from "./pages/VerifyId.tsx";
 import { WardRegister } from "./pages/WardRegister.tsx";
-import { River, Shell } from "./Shell.tsx";
+import { River } from "./Scene.tsx";
+import { Shell } from "./Shell.tsx";
 import "./style.css";
+import "./theme.ts";
 import { useMe } from "./ui.tsx";
 import { WordsProvider } from "./words.tsx";
 
@@ -43,12 +48,15 @@ createRoot(document.getElementById("root")!).render(
       <WordsProvider>
         <BrowserRouter>
           <Routes>
-            <Route path="/register" element={<><River stations={[]} /><ResidentRegister /></>} />
             <Route path="/register-ward" element={<><River stations={[]} /><WardRegister /></>} />
             <Route path="/verify-id" element={<><River stations={[]} /><VerifyIdPage /></>} />
             <Route element={<Shell />}>
               <Route index element={<HomeRoute />} />
               <Route path="wards" element={<AdminOnly><AdminWardsPage /></AdminOnly>} />
+              <Route path="readiness" element={<AdminOnly><Readiness /></AdminOnly>} />
+              <Route path="requests" element={<AdminOnly><Requests /></AdminOnly>} />
+              <Route path="supplies" element={<AdminOnly><Supplies /></AdminOnly>} />
+              <Route path="services" element={<WardOnly><Services /></WardOnly>} />
               <Route path="alerts" element={<WardOnly><Alerts /></WardOnly>} />
               <Route path="alerts/new" element={<WardOnly><NewAlert /></WardOnly>} />
               <Route path="alerts/:id" element={<WardOnly><AlertPage /></WardOnly>} />

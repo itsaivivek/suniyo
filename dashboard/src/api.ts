@@ -5,7 +5,7 @@ export type Kind = "rescue" | "medical" | "food" | "water" | "shelter" | "medici
 export type Special = "child" | "elderly" | "pregnant" | "disability" | "illness";
 export type HelpStatus = "new" | "on_the_way" | "delivered" | "received" | "cancelled";
 export type StaffRole = "super_admin" | "admin" | "officer";
-export type WardStatus = "pending" | "approved" | "rejected" | "suspended";
+export type WardStatus = "open" | "pending" | "approved" | "rejected" | "suspended";
 export type VerificationStatus = "unverified" | "pending" | "verified" | "rejected";
 export type IdType = "citizenship" | "nid";
 export type Audience = "without_app" | "verified_without_app" | "unverified" | "pending_verification" | "all_non_verified";
@@ -16,6 +16,26 @@ export interface WardInfo extends Named {
   id: string; ward_number: number | null; municipality: string; office_address: string;
   phone: string | null; lat: number; lng: number; rain_watch_mm: number; status: WardStatus;
 }
+export interface StaffNotice { id: string; level: "info" | "warning" | "danger"; title_ne: string; title_en: string; body: string; link: string; created_at: string; read_at: string | null }
+export type Service = "rescue_team" | "medical_team" | "boat" | "food" | "water" | "shelter" | "medicine" | "blanket" | "equipment" | "road" | "other";
+export type ServiceStatus = "new" | "accepted" | "sent" | "done" | "declined";
+export interface ServiceRequest { id: string; kind: Service; qty: number | null; urgent: boolean; note: string; status: ServiceStatus; answer: string; asked_by: string | null; created_at: string; updated_at: string }
+export interface WardServiceRequest extends ServiceRequest, Named { ward_id: string; ward_number: number | null; phone: string | null }
+export type SupplyItem = "food" | "water" | "shelter" | "medicine" | "blanket" | "clothes" | "life_jacket" | "boat" | "hygiene";
+export type PartnerKind = "red_cross" | "scout" | "security" | "ngo" | "government" | "private" | "other";
+export interface Partner { id: string; name: string; kind: PartnerKind; contact: string; phone: string; totals: Record<string, number> }
+export interface Supplies {
+  store: { item: SupplyItem; left: number; came: number; went: number }[]; partners: Partner[];
+  moves: { id: string; direction: "in" | "out"; item: SupplyItem; qty: number; note: string; at: string; partner: string | null; ward_number: number | null; ward_ne: string | null; ward_en: string | null; staff: string | null }[];
+}
+export interface ReadyWard extends Named {
+  id: string; ward_number: number | null; lat: number; lng: number; risk_level: Risk; risk: { reasons?: Reason[] }; forecast_at: string | null; rain_24h: number; rain_72h: number;
+  flow: { day: string; flow: number }[] | null; shelter_room: number; members: number; special_homes: number;
+}
+export interface Readiness { wards: ReadyWard[]; stations: (Station & { wards: (number | null)[] })[]; checks: { key: string; done: boolean; note: string; updated_at: string | null }[] }
+export interface WardProfile { chairperson?: string; secretary?: string; population?: number | null; households?: number | null; river?: string; risk_note?: string; shelter?: string; volunteers?: number | null }
+export interface Place extends Named { id: number }
+export interface Province extends Place { districts: (Place & { municipalities: (Place & { type: string; at: [number, number]; wards: number[] })[] })[] }
 export interface Me {
   me: { id: string; name: string; email: string; role: StaffRole };
   ward: WardInfo | null;
@@ -27,7 +47,7 @@ export interface Me {
 }
 export interface WardSummary extends Named {
   id: string; ward_number: number | null; municipality: string; phone: string | null; office_address: string;
-  lat: number; lng: number; status: WardStatus; risk_level: Risk;
+  lat: number; lng: number; status: WardStatus; risk_level: Risk; profile: WardProfile;
   contact_name: string | null; contact_email: string | null; review_note: string | null;
   reviewed_at: string | null; created_at: string;
   staff_count: number; areas_count: number; people_count: number; members_count: number;
@@ -36,12 +56,12 @@ export interface WardSummary extends Named {
 }
 export interface AdminOverview {
   municipality: string;
-  wards: { total: number; pending: number; approved: number; rejected: number; suspended: number };
+  wards: { total: number; pending: number; approved: number; rejected: number; suspended: number; open: number };
   people: {
     total: number; members: number; verified: number; pending_verification: number; rejected: number;
     with_app: number; verified_with_app: number; without_app: number;
   };
-  activity: { active_alerts: number; open_help: number; urgent_help: number; campaigns: number };
+  activity: { active_alerts: number; open_help: number; urgent_help: number; campaigns: number; new_services: number };
   list: WardSummary[];
 }
 export type Reason = { code: string; station?: string; value?: number; limit?: number; hours?: number; mm?: number; times?: number; day?: string };
@@ -64,6 +84,7 @@ export interface Reached {
 }
 export interface HelpRequest {
   id: string; kind: Kind; people_count: number; note: string; lat: number | null; lng: number | null; accuracy: number | null; place_at: string | null; status: HelpStatus; qty: number | null; handled_by: string | null;
+  acknowledged_at: string | null; messages: { from_ward: boolean; body: string; at: string }[]; tole: string;
   not_received: number; created_at: string; updated_at: string; organisation: string | null; name: string; phone: string; special: Special[]; members: number; area_ne: string | null; area_en: string | null;
 }
 export interface Organisation { id: string; name: string; stock: Partial<Record<Kind, number>> }
@@ -73,6 +94,7 @@ export interface Person {
   verification_status: VerificationStatus; id_type: IdType | null; id_number: string | null;
   address_note: string; verification_note: string | null; verified_at: string | null;
   source: "app" | "web" | "ward_office"; has_front_doc: boolean; has_back_doc: boolean;
+  email: string | null; tole: string; has_photo: boolean; household: { name: string; age: number | null; special: Special[] }[];
 }
 export interface CampaignStats {
   total: number; verified: number; pending_verification: number; unverified: number;
@@ -92,7 +114,7 @@ export interface PublicWard extends Named {
   areas: (Named & { id: string })[];
 }
 export interface PublicConfig {
-  municipality: string; verify_phone: boolean; app_ready: boolean; app_url: string; wards: PublicWard[];
+  municipality: string; municipality_id: number | null; verify_phone: boolean; app_ready: boolean; app_url: string; wards: PublicWard[];
 }
 
 export class ApiError extends Error {
