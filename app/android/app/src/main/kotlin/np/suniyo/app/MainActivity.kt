@@ -19,6 +19,7 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.WindowManager
@@ -84,7 +85,8 @@ class MainActivity : FlutterActivity() {
         val store = Store(this)
         when (call.method) {
             "load" -> result.success(mapOf("server" to store.server, "built_in" to store.builtIn, "token" to store.token, "language" to store.language, "home" to store.home, "waiting_help" to store.waitingHelp,
-                "online" to LinkService.online, "model" to "${Build.MANUFACTURER} ${Build.MODEL}", "version" to packageManager.getPackageInfo(packageName, 0).versionName))
+                "online" to LinkService.online, "model" to "${Build.MANUFACTURER} ${Build.MODEL}", "version" to packageManager.getPackageInfo(packageName, 0).versionName,
+                "build" to Updates.installed(this), "update_later" to store.updateLater))
             "save" -> { // only what is given
                 call.argument<String>("server")?.let { store.server = it }; call.argument<String>("built_in")?.let { store.builtIn = it }; call.argument<String>("token")?.let { store.token = it }
                 call.argument<String>("language")?.let { store.language = it }; call.argument<String>("home")?.let { store.home = it }
@@ -99,6 +101,9 @@ class MainActivity : FlutterActivity() {
             "reply" -> { val id = call.argument<String>("id")!!; val reply = call.argument<String>("reply")!!
                 if (reply != "seen") AlertCenter.close(this, id)
                 thread { val sent = ReplyReceiver.answer(applicationContext, id, reply); main.post { result.success(sent) } } }
+            "update" -> thread { runCatching { Updates.refresh(applicationContext) }; val latest = store.update; main.post { result.success(latest) } }
+            "update_later" -> { store.updateLater = (call.arguments as Number).toLong(); result.success(null) }
+            "download" -> result.success(open(Intent(Intent.ACTION_VIEW, Uri.parse("${store.server}/get/suniyo.apk"))))
             "quiet" -> { Siren.stop(); result.success(null) }
             "siren_on" -> result.success(Siren.playing)
             "lock_again" -> { // back behind the lock: only the alert itself may be used without unlocking
@@ -137,6 +142,8 @@ class MainActivity : FlutterActivity() {
                 open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
             } else if (Build.VERSION.SDK_INT >= 26) open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
             "battery" -> open(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app))
+            "place_refused" -> open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app))
+            "place_off" -> open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
             "lock_screen" -> if (Build.VERSION.SDK_INT >= 34) open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, app))
         }
         result.success(null) // the app asks again when the person comes back
@@ -146,30 +153,42 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(code, names, answers)
         val result = asked ?: return
         asked = null
-        if (code == 11) if (answers.any { it == PackageManager.PERMISSION_GRANTED }) place(result) else result.success(null) else result.success(null)
+        if (code != 11) result.success(null) else if (answers.any { it == PackageManager.PERMISSION_GRANTED }) place(result) else result.success(mapOf("problem" to "refused"))
     }
 
-    // ---------- where am I: asked only when a help request is written ----------
+    // ---------- where am I: read only for a help request ----------
+    /** {lat, lng, accuracy, age in seconds}, or {problem: "refused" | "off" | "none"}. */
     @SuppressLint("MissingPermission")
     private fun place(result: MethodChannel.Result) {
         fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
         val fine = has(Manifest.permission.ACCESS_FINE_LOCATION)
         if (!fine && !has(Manifest.permission.ACCESS_COARSE_LOCATION)) return ask(result, 11, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         val manager = getSystemService(LOCATION_SERVICE) as LocationManager
+        if (!LocationManagerCompat.isLocationEnabled(manager)) return result.success(mapOf("problem" to "off"))
         val providers = listOfNotNull(if (Build.VERSION.SDK_INT >= 31) LocationManager.FUSED_PROVIDER else null, LocationManager.GPS_PROVIDER.takeIf { fine }, LocationManager.NETWORK_PROVIDER)
             .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+        fun age(l: Location) = ((SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1e9).coerceAtLeast(0.0)
         val stop = CancellationSignal()
         var done = false
-        fun finish(l: Location?) { if (done) return; done = true; stop.cancel(); result.success(l?.let { mapOf("lat" to it.latitude, "lng" to it.longitude, "accuracy" to it.accuracy.toDouble()) }) }
-        fun last() = providers.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }.filter { System.currentTimeMillis() - it.time < 30 * 60_000 }.minByOrNull { it.accuracy }
-        if (providers.isEmpty()) return finish(null)
-        // Ask GPS and the network together and take the first answer: in a village there is often only GPS, indoors only the network.
+        var best: Location? = null
+        // Nothing new found: the last known place still helps a rescue team. Its age goes with it, so nobody takes it for the present one.
+        fun last() = providers.mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }.filter { age(it) < 30 * 60 }.minByOrNull { age(it) }
+        fun finish() {
+            if (done) return
+            done = true; stop.cancel()
+            val l = best ?: last()
+            result.success(if (l == null) mapOf("problem" to "none") else mapOf("lat" to l.latitude, "lng" to l.longitude, "accuracy" to l.accuracy.toDouble(), "age" to age(l)))
+        }
+        if (providers.isEmpty()) return finish()
+        // Ask GPS and the network together: in a village there is often only GPS, indoors only the network.
+        // An exact answer ends the search. A rough one waits for a better one.
         var open = providers.size
         for (provider in providers) LocationManagerCompat.getCurrentLocation(manager, provider, stop, ContextCompat.getMainExecutor(this)) {
             open--
-            if (it != null) finish(it) else if (open == 0) finish(last())
+            if (it != null && age(it) < 120 && it.accuracy < (best?.accuracy ?: Float.MAX_VALUE)) best = it
+            if (open == 0 || (best?.accuracy ?: Float.MAX_VALUE) <= 50) finish()
         }
-        main.postDelayed({ finish(last()) }, 25_000) // a cold GPS needs time. The request can be sent without waiting.
+        main.postDelayed({ finish() }, 25_000) // a cold GPS needs time. The request can be sent without waiting.
     }
 
     // ---------- the officer's voice, or the phone reads the words aloud ----------

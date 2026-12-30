@@ -54,6 +54,7 @@ class LinkService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         WakeReceiver.schedule(this)
         if (!online) reconnect(0)
+        thread { runCatching { Updates.check(applicationContext) } } // here after every start, and every 15 minutes
         return START_STICKY
     }
     override fun onDestroy() {

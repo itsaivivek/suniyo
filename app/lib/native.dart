@@ -18,6 +18,11 @@ abstract final class Native {
 
   /// True when it reached the ward now. False: it is kept and goes when there is network.
   static Future<bool> reply(String id, String reply) async => (await _channel.invokeMethod<bool>('reply', {'id': id, 'reply': reply}))!;
+
+  /// The newest app the server offers, as text, or null. Asks the server at most twice an hour.
+  static Future<String?> update() => _channel.invokeMethod<String>('update');
+  static Future<void> updateLater(int code) => _channel.invokeMethod('update_later', code);
+  static Future<bool> download() async => (await _channel.invokeMethod<bool>('download'))!;
   static Future<void> quiet() => _channel.invokeMethod('quiet');
   static Future<bool> sirenOn() async => (await _channel.invokeMethod<bool>('siren_on'))!;
   static Future<void> lockAgain() => _channel.invokeMethod('lock_again');
@@ -29,5 +34,7 @@ abstract final class Native {
   static Future<void> sms(String phone, String text) => _channel.invokeMethod('sms', {'phone': phone, 'text': text});
   static Future<void> map(double lat, double lng, String name) => _channel.invokeMethod('map', {'lat': lat, 'lng': lng, 'name': name});
   static Future<bool> openUrl(String url) async => (await _channel.invokeMethod<bool>('open_url', url))!;
-  static Future<Map<String, double>?> place() => _channel.invokeMapMethod<String, double>('place');
+
+  /// {lat, lng, accuracy in metres, age in seconds}, or {problem: refused | off | none}. Can take 25 seconds.
+  static Future<Map<String, dynamic>?> place() => _channel.invokeMapMethod<String, dynamic>('place');
 }

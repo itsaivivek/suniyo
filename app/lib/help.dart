@@ -37,6 +37,13 @@ class HelpTab extends LiveTab {
   }
 }
 
+/// How exact a place is, and when it was measured.
+String placeWords(Json p) {
+  final m = (p['accuracy'] as num?)?.round() ?? 0, at = p['place_at'] as String?;
+  final about = m >= 1000 ? app.t('करिब ${(m / 1000).toStringAsFixed(1)} किमि भित्र', 'within about ${(m / 1000).toStringAsFixed(1)} km') : app.t('करिब $m मिटर भित्र', 'within about $m m');
+  return [if (m > 0) about, if (at != null) when(at)].join(', ');
+}
+
 class HelpForm extends StatefulWidget {
   const HelpForm({super.key, required this.kind});
   final String kind;
@@ -47,22 +54,56 @@ class HelpForm extends StatefulWidget {
 class _HelpFormState extends State<HelpForm> {
   late int people = (app.home?['me'] as Json?)?['members'] as int? ?? 1;
   final note = TextEditingController();
-  Map<String, double>? place;
-  bool finding = false, noPlace = false, busy = false;
+  Json? place;
+  String? problem; // why there is no place: refused, off, none
+  Future<Json?>? search; // still looking. Sending does not wait for it.
+  bool busy = false;
 
-  Future<void> _find() async {
-    setState(() { finding = true; noPlace = false; });
-    place = await Native.place();
-    if (mounted) setState(() { finding = false; noPlace = place == null; });
+  @override
+  void initState() {
+    super.initState();
+    _find();
+  }
+
+  void _find() {
+    problem = null;
+    final mine = app.findPlace();
+    final s = search = mine.then((p) => p['lat'] == null ? null : p);
+    mine.then((p) {
+      if (!mounted || search != s) return; // closed, or left out meanwhile
+      setState(() { search = null; if (p['lat'] == null) { problem = p['problem'] as String; } else { place = p; } });
+    });
   }
 
   Future<void> _send() async {
     setState(() => busy = true);
-    final sent = await app.askHelp(kind: widget.kind, people: people, note: note.text.trim(), place: place);
+    final sent = await app.askHelp(kind: widget.kind, people: people, note: note.text.trim(), place: place, later: search);
     if (!mounted) return;
     final messenger = Navigator.of(context).context;
     Navigator.pop(context);
     if (messenger.mounted) tell(messenger, sent ? app.t('वडामा पुग्यो।', 'The ward has it.') : app.t('फोनमा सुरक्षित छ। नेटवर्क आएपछि आफैँ जान्छ।', 'Saved on this phone. It goes by itself when there is network.'));
+  }
+
+  /// Where the phone is now goes with the request, unless the person leaves it out.
+  Widget _where(Look look) {
+    final (icon, color, title, more) = place != null
+        ? (Icons.my_location_rounded, look.risk('normal'), app.t('तपाईं अहिले भएको ठाउँ पनि जान्छ', 'Where you are now goes with it'), placeWords(place!))
+        : search != null
+            ? (Icons.location_searching_rounded, look.accent, app.t('तपाईंको ठाउँ खोज्दैछ…', 'Finding where you are…'), app.t('नपर्खी पठाउनुहोस्। भेटिएपछि ठाउँ आफैँ जान्छ।', 'Send without waiting. Your place follows when it is found.'))
+            : (Icons.location_off_outlined, look.risk('warning'), app.t('तपाईंको ठाउँ जाँदैन', 'Your place is not sent'), switch (problem) {
+                'refused' => app.t('सुनियोलाई ठाउँ हेर्ने अनुमति छैन।', 'Suniyo is not allowed to see your place.'),
+                'off' => app.t('फोनको लोकेसन बन्द छ।', 'Location is off on this phone.'),
+                'none' => app.t('ठाउँ भेटिएन। खुला ठाउँमा फेरि खोज्नुहोस्।', 'Your place was not found. Try again under the open sky.'),
+                _ => app.t('वडाले टोलको नाम मात्र देख्छ।', 'The ward sees only the name of your tole.'),
+              });
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(children: [Icon(icon, color: color), const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(title, style: TextStyle(fontWeight: FontWeight.w700, color: color)), Text(more)]))]),
+      Wrap(spacing: 8, children: [
+        if (place != null || search != null) TextButton(style: TextButton.styleFrom(minimumSize: const Size(48, 48)), onPressed: () => setState(() { place = null; search = null; problem = null; }), child: Text(app.t('ठाउँ नपठाउनुहोस्', 'Do not send my place')))
+        else TextButton(style: TextButton.styleFrom(minimumSize: const Size(48, 48)), onPressed: () => setState(_find), child: Text(app.t('ठाउँ खोज्नुहोस्', 'Find my place'))),
+        if (problem == 'refused' || problem == 'off') TextButton(style: TextButton.styleFrom(minimumSize: const Size(48, 48)), onPressed: () => Native.allow('place_$problem'), child: Text(app.t('सेटिङ खोल्नुहोस्', 'Open settings'))),
+      ]),
+    ]);
   }
 
   @override
@@ -89,8 +130,7 @@ class _HelpFormState extends State<HelpForm> {
             const SizedBox(height: 12),
             TextField(controller: note, maxLength: 500, minLines: 2, maxLines: 4, decoration: fieldLook(context, app.t('केही भन्नु छ भने (चाहिँदैन पनि)', 'Anything to add (not needed)')).copyWith(counterText: '')),
             const SizedBox(height: 12),
-            OutlinedButton.icon(style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52), foregroundColor: place != null ? look.risk('normal') : look.accent), onPressed: finding ? null : _find, icon: Icon(place != null ? Icons.check_circle_rounded : Icons.my_location_rounded), label: Text(finding ? app.t('ठाउँ खोज्दैछ…', 'Finding your place…') : place != null ? app.t('ठाउँ थपियो', 'Place added') : app.t('म भएको ठाउँ पनि पठाउनुहोस्', 'Add where I am'))),
-            if (noPlace) Padding(padding: const EdgeInsets.only(top: 6), child: Text(app.t('ठाउँ भेटिएन। यत्तिकै पठाउन सकिन्छ।', 'Your place was not found. You can send without it.'))),
+            _where(look),
             const SizedBox(height: 16),
             BigButton(app.t('वडालाई पठाउनुहोस्', 'Send to the ward'), icon: Icons.send_rounded, busy: busy, color: urgent ? Look.fill('danger') : null, onPressed: _send),
           ]),
@@ -115,9 +155,16 @@ class _HelpCardState extends State<HelpCard> {
     if (mounted) setState(() => busy = false);
   }
 
+  Future<void> _place() async {
+    final p = await app.findPlace();
+    if (p['lat'] != null) return app.addPlace(widget.h['id'] as String, p);
+    if (mounted) tell(context, app.t('ठाउँ भेटिएन। फोनको लोकेसन खोलेर फेरि गर्नुहोस्।', 'Your place was not found. Turn on location and try again.'));
+  }
+
   @override
   Widget build(BuildContext context) {
     final h = widget.h, look = Look.of(context), id = h['id'] as String, status = h['status'] as String;
+    final open = status == 'waiting' || status == 'new' || status == 'on_the_way';
     final (icon, ne, en) = kinds[h['kind']]!;
     final from = h['organisation'] != null ? '${h['organisation']}, ${h['qty']}' : h['handled_by'];
     final phone = (app.home?['ward'] as Json?)?['phone'] as String?;
@@ -132,11 +179,13 @@ class _HelpCardState extends State<HelpCard> {
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(icon, size: 28, color: look.risk(tone)), const SizedBox(width: 12), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('${app.t(ne, en)}, ${app.t('${h['people_count']} जना', '${h['people_count']} people')}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
           Text(line, style: TextStyle(fontWeight: FontWeight.w600, color: look.risk(tone))), if (from != null) Text('$from'), Text(when(h['created_at'] as String), style: TextStyle(fontSize: 14, color: look.soft)),
+          if (open) Text(h['lat'] == null ? app.t('तपाईं भएको ठाउँ गएको छैन', 'Without the place where you are') : '${app.t('ठाउँ सहित', 'With your place')}: ${placeWords(h)}', style: TextStyle(fontSize: 14, color: look.soft)),
         ]))]),
         if (status == 'on_the_way' || status == 'delivered') ...[const SizedBox(height: 12), BigButton(app.t('पाएँ', 'I received it'), icon: Icons.check_rounded, color: Look.fill('normal'), busy: busy, onPressed: () => _do(() => app.helpAnswer(id, true)))],
         if (status == 'delivered') TextButton(style: TextButton.styleFrom(minimumSize: const Size.fromHeight(50), foregroundColor: look.risk('danger')), onPressed: busy ? null : () => _do(() => app.helpAnswer(id, false)), child: Text(app.t('पाइनँ', 'It did not arrive'))),
+        if (open) TextButton.icon(style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)), onPressed: busy ? null : () => _do(_place), icon: const Icon(Icons.my_location_rounded), label: Text(busy ? app.t('खोज्दैछ…', 'Finding…') : app.t('म अहिले भएको ठाउँ पठाउनुहोस्', 'Send where I am now'))),
         if (status == 'new') TextButton(style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)), onPressed: busy ? null : () => _do(() => app.cancelHelp(id)), child: Text(app.t('अब चाहिँदैन', 'Not needed any more'))),
-        if (status == 'waiting' && phone != null) TextButton(style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)), onPressed: () => Native.sms(phone, 'Suniyo: ${(app.home!['me'] as Json)['name']}, ${app.name(app.home!['me'] as Json, 'area')}. $ne, ${h['people_count']} जना. ${h['note']}'), child: Text(app.t('SMS बाट पठाउनुहोस्', 'Send by SMS instead'))),
+        if (status == 'waiting' && phone != null) TextButton(style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)), onPressed: () => Native.sms(phone, 'Suniyo: ${(app.home!['me'] as Json)['name']}, ${app.name(app.home!['me'] as Json, 'area')}. $ne, ${h['people_count']} जना. ${h['note']}${h['lat'] == null ? '' : ' https://osm.org/?mlat=${(h['lat'] as num).toStringAsFixed(5)}&mlon=${(h['lng'] as num).toStringAsFixed(5)}'}'), child: Text(app.t('SMS बाट पठाउनुहोस्', 'Send by SMS instead'))),
       ]),
     );
   }

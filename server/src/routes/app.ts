@@ -7,6 +7,7 @@ import { addressOf, AppError, notFound } from "../errors.ts";
 import { addPhone, alertColumns, announce, markDelivered } from "../live.ts";
 import { normalPhone } from "../phone.ts";
 import { connected, sendSms } from "../senders.ts";
+import { latestVersion } from "../version.ts";
 
 const id = z.uuid();
 const phone = z.string().max(20).transform((v, ctx) => normalPhone(v) ?? (ctx.addIssue({ code: "custom", message: "phone" }), z.NEVER));
@@ -21,8 +22,11 @@ const Register = Profile.extend({
 const Help = z.object({
   id, kind: z.enum(["rescue", "medical", "food", "water", "shelter", "medicine"]), people_count: z.number().int().min(1).max(200),
   note: z.string().trim().max(500).default(""), lat: z.number().min(-90).max(90).nullish(), lng: z.number().min(-180).max(180).nullish(), alert_id: id.nullish(),
+  // How exact the place is (metres) and how many seconds ago the phone measured it. Its clock may be wrong, so it sends an age, not a time.
+  accuracy: z.number().min(0).nullish(), place_age: z.number().min(0).transform((v) => Math.min(v, 30 * 86400)).nullish(),
 });
 const helpColumns = sql`h.id, h.kind, h.people_count, h.note, h.status, h.handled_by, h.qty, h.not_received, h.created_at, h.updated_at,
+  h.lat, h.lng, h.accuracy, h.place_at,
   (select name from organisations o where o.id = h.organisation_id) as organisation`;
 
 // Without SMS a phone number cannot be proved. Then an app only sees what it asked for itself,
@@ -43,6 +47,9 @@ export async function appRoutes(app: FastifyInstance) {
              coalesce((select json_agg(json_build_object('id', a.id, 'name_ne', a.name_ne, 'name_en', a.name_en) order by a.name_en) from areas a where a.ward_id = w.id), '[]') as areas
         from wards w where w.status = 'approved' and exists (select 1 from areas a where a.ward_id = w.id) order by w.municipality, w.ward_number nulls last, w.name_en`,
   }));
+
+  // The app compares this with itself and shows a notice. null: nothing to offer. The file itself is at /get/suniyo.apk.
+  app.get("/version", async () => ({ latest: await latestVersion() }));
 
   app.post("/register/code", { config: { rateLimit: { max: 60, timeWindow: "10 minutes", keyGenerator: addressOf } } }, async (req) => {
     if (!connected.sms) throw new AppError(409, "SMS_NOT_CONNECTED");
@@ -219,9 +226,14 @@ export async function appRoutes(app: FastifyInstance) {
     const b = Help.parse(req.body);
     await sql.begin(async (tx) => {
       await tx`
-        insert into help_requests (id, ward_id, person_id, alert_id, kind, people_count, note, lat, lng)
-        values (${b.id}, ${d.ward_id}, ${d.person_id}, ${b.alert_id ?? null}, ${b.kind}, ${b.people_count}, ${b.note}, ${b.lat ?? null}, ${b.lng ?? null})
-        on conflict (id) do nothing`; // the phone sends again when it is not sure
+        insert into help_requests (id, ward_id, person_id, alert_id, kind, people_count, note, lat, lng, accuracy, place_at)
+        values (${b.id}, ${d.ward_id}, ${d.person_id}, ${b.alert_id ?? null}, ${b.kind}, ${b.people_count}, ${b.note}, ${b.lat ?? null}, ${b.lng ?? null}, ${b.accuracy ?? null},
+                now() - ${b.place_age ?? null}::float8 * interval '1 second')
+        -- The phone sends again when it is not sure, and when it finds its place after asking. Only a newer place changes anything.
+        on conflict (id) do update set lat = excluded.lat, lng = excluded.lng, accuracy = excluded.accuracy, place_at = excluded.place_at
+         where help_requests.person_id = excluded.person_id and help_requests.status in ('new','on_the_way')
+           and (${d.verified} or help_requests.created_at >= ${d.since})
+           and excluded.lat is not null and excluded.lng is not null and excluded.place_at > coalesce(help_requests.place_at, '-infinity')`;
       await announce({ type: "changed", ward_id: d.ward_id, what: "help" }, tx);
     });
     reply.status(201);

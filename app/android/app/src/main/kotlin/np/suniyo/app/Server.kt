@@ -42,6 +42,11 @@ object Server {
         }
         return all
     }
+    /** {"latest": {...} or null}, or null when the server did not answer. An older server does not know this question. */
+    fun version(context: Context): JSONObject? {
+        val request = request(Store(context), "/version")?.build() ?: return null
+        return runCatching { short.newCall(request).execute().use { if (it.isSuccessful) JSONObject(it.body.string()) else null } }.getOrNull()
+    }
     fun pushToken(context: Context, token: String) = post(Store(context), "/push-token", JSONObject().put("token", token))
 
     /** The officer's recording, kept so it also plays without network the second time. */

@@ -4,6 +4,7 @@ import 'alert_screen.dart';
 import 'glass.dart';
 import 'native.dart';
 import 'state.dart';
+import 'update.dart';
 
 const riskWords = {'normal': ('सामान्य', 'Normal'), 'watch': ('ध्यान दिनुहोस्', 'Watch'), 'warning': ('सतर्क', 'Warning'), 'danger': ('खतरा', 'Danger')};
 
@@ -50,6 +51,7 @@ class HomeTab extends LiveTab {
         const SizedBox(height: 14),
         for (final a in app.activeAlerts) Padding(padding: const EdgeInsets.only(bottom: 14), child: ActiveAlert(a)),
         if (missing.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 14), child: AllowCard(missing)),
+        if (app.showUpdate) const Padding(padding: EdgeInsets.only(bottom: 14), child: UpdateCard()),
         Glass(
           padding: const EdgeInsets.all(22),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

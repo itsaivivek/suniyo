@@ -3,12 +3,19 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const blank = (v: unknown) => (v === "" ? undefined : v);
+// Settings copied from a computer to a host still say "localhost". There that means the empty container itself.
+const onHost = !!process.env.RENDER;
+const local = (v: unknown) => typeof v === "string" && /^\w+:\/\/([^@/]*@)?(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(v);
+if (onHost && local(process.env.DATABASE_URL)) {
+  console.error("DATABASE_URL points to localhost, but there is no database inside this server.\nCreate a Postgres database in Render and paste its Internal Database URL into DATABASE_URL.");
+  process.exit(1);
+}
 const text = z.preprocess(blank, z.string().optional());
 
 const env = z.object({
   DATABASE_URL: z.string(),
   PORT: z.coerce.number().default(4000),
-  PUBLIC_URL: z.preprocess((v) => blank(v) ?? process.env.RENDER_EXTERNAL_URL, z.url().default("http://localhost:4000")).transform((u) => u.replace(/\/+$/, "")),
+  PUBLIC_URL: z.preprocess((v) => (onHost && local(v) ? undefined : blank(v)) ?? process.env.RENDER_EXTERNAL_URL, z.url().default("http://localhost:4000")).transform((u) => u.replace(/\/+$/, "")),
   SUPER_ADMIN_EMAIL: text,
   SUPER_ADMIN_PASSWORD: text,
   ADMIN_EMAIL: text,
@@ -63,7 +70,7 @@ export const config = {
   // When the app file is not on this server. On Render: the newest GitHub Release of the same repository.
   apkUrl: env.APK_URL ?? (process.env.RENDER_GIT_REPO_SLUG ? `https://github.com/${process.env.RENDER_GIT_REPO_SLUG}/releases/latest/download/suniyo.apk` : null),
   // Render and Cloudflare tunnels put the visitor's address in CF-Connecting-IP. Anywhere else a visitor could write that header themselves.
-  cloudflare: !!process.env.RENDER || env.PUBLIC_URL.endsWith(".trycloudflare.com"),
+  cloudflare: onHost || env.PUBLIC_URL.endsWith(".trycloudflare.com"),
   // Looked up each time, so a new build of the app is offered without a restart.
   get apkPath() { return [env.APK_PATH, fileURLToPath(new URL("../../data/suniyo.apk", import.meta.url))].find((p) => p && existsSync(p)) ?? null; },
 };

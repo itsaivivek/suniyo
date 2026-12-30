@@ -22,6 +22,11 @@ class Store(context: Context) {
     var waitingHelp: String? get() = text("waiting_help"); set(v) = put("waiting_help", v)
     var firebase: String? get() = text("firebase"); set(v) = put("firebase", v)
 
+    var update: String? get() = text("update"); set(v) = put("update", v)         // the newest app the server offers
+    var updateAsked: Long get() = text("update_asked")?.toLongOrNull() ?: 0; set(v) = put("update_asked", "$v")
+    var updateTold: Long get() = text("update_told")?.toLongOrNull() ?: 0; set(v) = put("update_told", "$v")     // notified about this version
+    var updateLater: Long get() = text("update_later")?.toLongOrNull() ?: 0; set(v) = put("update_later", "$v")  // "Later" was pressed for this version
+
     /** True only the first time, so an alert that comes twice (own connection and Firebase) rings once. */
     fun firstTime(alertId: String): Boolean = synchronized(LOCK) {
         val seen = text("seen_alerts")?.split(",").orEmpty()

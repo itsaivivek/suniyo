@@ -196,6 +196,7 @@ export async function publicRoutes(app: FastifyInstance) {
   });
 
   app.get("/get/suniyo.apk", async (_req, reply) => {
+    if (config.apkUrl) return reply.redirect(config.apkUrl);
     if (!config.apkPath) throw notFound();
     return reply.type("application/vnd.android.package-archive").header("Content-Disposition", 'attachment; filename="suniyo.apk"')
       .header("Content-Length", statSync(config.apkPath).size).send(createReadStream(config.apkPath));
