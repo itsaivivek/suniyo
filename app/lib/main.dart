@@ -4,10 +4,11 @@ import 'alert_screen.dart';
 import 'glass.dart';
 import 'help.dart';
 import 'home.dart';
-import 'info.dart';
-import 'join.dart';
+import 'me.dart';
 import 'native.dart';
+import 'scene.dart';
 import 'state.dart';
+import 'welcome.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,10 +26,11 @@ ThemeData _theme(Brightness b) {
 class SuniyoApp extends StatelessWidget {
   const SuniyoApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
+  Widget build(BuildContext context) => Live((context) => MaterialApp(
     title: 'सुनियो', debugShowCheckedModeBanner: false, theme: _theme(Brightness.light), darkTheme: _theme(Brightness.dark),
+    themeMode: switch (app.theme) { 'light' => ThemeMode.light, 'dark' => ThemeMode.dark, _ => ThemeMode.system },
     home: const Shell(),
-  );
+  ));
 }
 
 class Shell extends StatefulWidget {
@@ -47,7 +49,8 @@ class _ShellState extends State<Shell> {
     super.initState();
     app.openAlert.addListener(_openAlert);
     app.askConnect.addListener(_askConnect);
-    WidgetsBinding.instance.addPostFrameCallback((_) { _openAlert(); _askConnect(); });
+    app.openPage.addListener(_openPage);
+    WidgetsBinding.instance.addPostFrameCallback((_) { _openAlert(); _askConnect(); _openPage(); });
   }
 
   /// A notification was pressed, or a danger alert opened the app over the lock screen.
@@ -60,8 +63,17 @@ class _ShellState extends State<Shell> {
     _showing = true;
     await Navigator.of(context).push(PageRouteBuilder<void>(transitionDuration: Duration.zero, pageBuilder: (_, _, _) => ValueListenableBuilder(valueListenable: _alert, builder: (_, id, _) => AlertScreen(key: ValueKey(id), id: id))));
     _showing = false;
-    await Native.quiet();
+    await Native.silence();
     await Native.lockAgain();
+  }
+
+  /// A notification about a help request or the identity was pressed.
+  void _openPage() {
+    final page = app.openPage.value;
+    if (page == null || !mounted) return;
+    app.openPage.value = null;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    setState(() => tab = page == 'profile' ? 3 : 2);
   }
 
   /// The link on the download page. A person confirms, because any web page could contain such a link.
@@ -83,6 +95,7 @@ class _ShellState extends State<Shell> {
   void dispose() {
     app.openAlert.removeListener(_openAlert);
     app.askConnect.removeListener(_askConnect);
+    app.openPage.removeListener(_openPage);
     super.dispose();
   }
 
@@ -104,7 +117,7 @@ class _ShellState extends State<Shell> {
       final signedIn = app.token != null && app.home != null;
       final items = [
         (Icons.home_outlined, Icons.home_rounded, app.t('गृह', 'Home')), (Icons.notifications_none_rounded, Icons.notifications_rounded, app.t('सूचना', 'Alerts')),
-        (Icons.volunteer_activism_outlined, Icons.volunteer_activism_rounded, app.t('मद्दत', 'Help')), (Icons.more_horiz_rounded, Icons.more_horiz_rounded, app.t('जानकारी', 'Info')),
+        (Icons.volunteer_activism_outlined, Icons.volunteer_activism_rounded, app.t('मद्दत', 'Help')), (Icons.person_outline_rounded, Icons.person_rounded, app.t('म', 'Me')),
       ];
       return PopScope(
         canPop: tab == 0,
@@ -117,9 +130,9 @@ class _ShellState extends State<Shell> {
               child: SafeArea(
                 bottom: false,
                 child: !app.ready ? const Center(child: CircularProgressIndicator())
-                    : app.token == null ? const JoinScreen()
-                    : app.home == null ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 16), if (app.offline) Text(app.problem(const Problem('NO_NETWORK')))]))
-                    : IndexedStack(index: tab, children: [HomeTab(onHelp: () => setState(() => tab = 2)), const AlertsTab(), const HelpTab(), const InfoTab()]),
+                    : app.token == null ? (app.intro ? const AuthScreen() : const WelcomeScreen())
+                    : app.home == null ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: 16), if (app.offline) ...[Text(app.problem(const Problem('NO_NETWORK')), textAlign: TextAlign.center), TextButton(onPressed: app.refresh, child: Text(app.t('फेरि गर्नुहोस्', 'Try again')))]]))
+                    : IndexedStack(index: tab, children: [HomeTab(onHelp: () => setState(() => tab = 2), onMe: () => setState(() => tab = 3)), const AlertsTab(), const HelpTab(), const MeTab()]),
               ),
             ),
           ),

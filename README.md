@@ -24,13 +24,20 @@ River levels are already public. What a ward office cannot see is the last step:
 | **Before** | River levels, rain and forecasts for the ward, with the reason for every risk level | The same risk on the phone, in Nepali or English |
 | **Warning** | Choose the toles, write or record a message, send | A siren at full alarm volume, even on silent, over the lock screen |
 | **Answer** | Lists that fill up live: *need help*, *no answer yet*, *safe* | One press: **I am safe** or **I need help** |
+| **Asking back** | See each request, write to the family, send a team | A notification for every step the ward takes |
 | **Relief** | Rescue and medical first, stock per organisation, a check for repeat deliveries | Ask for help with the place where they are right now, and confirm that it really arrived |
 
-![App: home screen, update notice, help request, and a practice danger alert](images/app.png)
+**The municipality** is the parent of its wards. It checks new wards, follows rivers, rain and forecasts for all of them, keeps the store of relief goods (what the Red Cross, the scouts and others gave, and where it went), and answers what the wards ask for.
+
+**Every place in Nepal:** a family chooses province, district, municipality, ward and tole. If their ward office has not joined yet, river and rain news still works, and the app says honestly that help has to be called by phone.
+
+![App: login, choosing the home, first screen, and the profile at night and by day](images/app.png)
+
+![Municipality: risk and weather by ward, river levels and the readiness list](images/municipality.png)
 
 ![One alert on the dashboard: who needs help, who has not answered, who is safe](images/alert.png)
 
-<sub>All people, phone numbers and places in the pictures are made up. The river levels are real readings from 29 December 2026. The app pictures are drawn from the app's own code with answers from a demo server.</sub>
+<sub>All people, phone numbers and places in the pictures are made up. The river levels are real readings from 29 and 30 December 2026. The app pictures are from a phone connected to a test server.</sub>
 
 ## What makes it different
 
@@ -97,7 +104,7 @@ Open http://localhost:4000 and sign in with the `SAMPLE_WARD_ADMIN_EMAIL` and `S
 
 ### A two minute demo
 
-1. Install the app on a phone and register in *Purano Ghat*.
+1. Install the app on a phone and create an account in the sample ward: Sudurpashchim, Kailali, Janaki, Ward 1, *Purano Ghat*. (With `MUNICIPALITY_NAME` set to a real municipality, the sample ward is there.)
 2. On the dashboard press **Send an alert**, choose *Leave now* and mark it as **practice**.
 3. The phone sounds the siren. Press **I need help**.
 4. Watch the home move to *Need help* on the dashboard, then ask for water in the app and send relief.
@@ -111,18 +118,19 @@ npm run typecheck
 cd app && flutter test && flutter analyze
 ```
 
-The 23 server tests run against a real PostgreSQL database. Among other things they check that an alert reaches a connected phone in under 1.5 seconds (server and phone connection on one computer), that only the chosen tole hears it, that a phone without network gets it later exactly once, and that one ward can never see another ward's people. 9 app tests cover the location in a help request and the update notice.
+The 30 server tests run against a real PostgreSQL database. Among other things they check that an alert reaches a connected phone in under 1.5 seconds (server and phone connection on one computer), that only the chosen tole hears it, that a phone without network gets it later exactly once, and that one ward can never see another ward's people. They also check accounts, the identity check, and that relief goods never go below zero. 13 app tests cover the first pages, a new account, both languages and looks on a small phone, the location in a help request, and updates.
 
 ## App updates
 
-When a newer version is published, the app shows a card and one quiet notification. It never does so during an alert, and "Later" hides it. The person downloads the file and Android asks before installing it.
+When a newer version is published, the app shows a card and one quiet notification. It never does so during an alert, and "Later" hides it. One press downloads it inside the app, and Android asks before installing it. (Up to version 1.2.0 the browser downloads the file.)
 
-To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/release.json`, run `npm run apk -- https://your-server`, then upload **both** `data/suniyo.apk` and `data/suniyo.json` to a GitHub Release. The server offers the update only when both files are there and belong together. Version 1.0.0 does not have this check yet, so those phones need one update by hand.
+To publish: raise `version` in `app/pubspec.yaml`, write what is new in `app/release.json`, run `npm run apk -- https://your-server`, deploy the server first, then upload **both** `data/suniyo.apk` and `data/suniyo.json` to a GitHub Release. The server offers the update only when both files are there and belong together. Version 1.0.0 does not have this check yet, so those phones need one update by hand.
 
 ## Privacy and safety
 
 - A ward sees only its own people. Anyone can delete their details from the app.
-- Location is read only when someone asks for help, or presses "Send where I am now" on their request. It is not followed after that, and anyone can leave it out.
+- Residents register in the app. The ward checks the photo of the citizenship or national ID and can delete it after deciding. These photos are not encrypted in the database yet, so use only made-up IDs in a demo.
+- Location is read only when someone asks for help, lets the app find their home ward, or presses "Send where I am now" on their request. It is not followed after that, and anyone can leave it out.
 - Passwords and keys are never in this repository.
 - Suniyo adds to official flood warnings. It does not replace them.
 

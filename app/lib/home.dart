@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'alert_screen.dart';
 import 'glass.dart';
+import 'me.dart';
 import 'native.dart';
 import 'state.dart';
 import 'update.dart';
@@ -23,14 +24,14 @@ String reasonText(Json r) {
 }
 
 class HomeTab extends LiveTab {
-  const HomeTab({super.key, required this.onHelp});
-  final VoidCallback onHelp;
+  const HomeTab({super.key, required this.onHelp, required this.onMe});
+  final VoidCallback onHelp, onMe;
 
   @override
   Widget show(BuildContext context) {
     final look = Look.of(context);
     final text = Theme.of(context).textTheme;
-    final h = app.home!, ward = h['ward'] as Json, me = h['me'] as Json;
+    final h = app.home!, ward = h['ward'] as Json, me = app.me;
     final level = ward['risk_level'] as String;
     final (ne, en) = riskWords[level]!;
     final reasons = (((ward['risk'] as Json)['reasons'] as List?) ?? []).cast<Json>();
@@ -42,9 +43,10 @@ class HomeTab extends LiveTab {
       onRefresh: app.refresh,
       child: ListView(padding: const EdgeInsets.fromLTRB(16, 10, 16, 130), children: [
         Row(children: [
+          Semantics(button: true, label: app.t('म', 'Me'), child: GestureDetector(onTap: onMe, child: const Face(size: 50))), const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(app.name(ward), style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-            Text(app.name(me, 'area').isEmpty ? '${me['name']}' : '${me['name']}, ${app.name(me, 'area')}', style: TextStyle(color: look.soft)),
+            Text(app.t('नमस्ते, ${me['name']}', 'Namaste, ${me['name']}'), maxLines: 1, overflow: TextOverflow.ellipsis, style: text.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+            Text(app.address, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: look.ink)),
           ])),
           _Connection(),
         ]),
@@ -65,6 +67,10 @@ class HomeTab extends LiveTab {
         ),
         const SizedBox(height: 14),
         BigButton(app.t('मद्दत माग्नुहोस्', 'Ask for help'), icon: Icons.volunteer_activism_rounded, color: Look.fill('danger'), onPressed: onHelp),
+        if (!app.wardJoined) Padding(padding: const EdgeInsets.only(top: 14), child: Glass(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(Icons.info_outline_rounded, color: look.accent), const SizedBox(width: 12), Expanded(child: Text(app.t('तपाईंको वडा कार्यालय अझै सुनियोमा जोडिएको छैन। नदी र वर्षाको खबर आउँछ, तर मद्दतका लागि 100 वा 102 मा फोन गर्नुहोस्।', 'Your ward office has not joined Suniyo yet. River and rain news comes, but for help call 100 or 102.')))]))),
+        if (me['verification_status'] == 'unverified' || me['verification_status'] == 'rejected') Padding(padding: const EdgeInsets.only(top: 14), child: Glass(onTap: () => openKyc(context), child: Row(children: [
+          Icon(kycWords().$3, size: 34, color: look.risk(kycWords().$4)), const SizedBox(width: 14), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(kycWords().$1, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17)), Text(kycWords().$2, style: TextStyle(fontSize: 15, color: look.soft))])), const Icon(Icons.chevron_right_rounded),
+        ]))),
         Heading(app.t('नजिकका नदी', 'Nearby rivers')),
         Glass(child: Column(children: [
           for (final (i, r) in (h['rivers'] as List).cast<Json>().indexed) ...[if (i > 0) Divider(color: look.line, height: 24), RiverRow(r)],
@@ -87,9 +93,10 @@ class _Connection extends StatelessWidget {
     final look = Look.of(context);
     return Semantics(
       liveRegion: true,
-      child: Glass(radius: 20, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7), child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(good ? Icons.sensors_rounded : Icons.sensors_off_rounded, size: 18, color: look.risk(good ? 'normal' : 'warning')), const SizedBox(width: 6),
-        Text(good ? app.t('जोडिएको', 'Connected') : app.t('नेटवर्क छैन', 'No network'), style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: look.risk(good ? 'normal' : 'warning'))),
+      label: good ? app.t('जोडिएको', 'Connected') : null,
+      child: Glass(radius: 20, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8), child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(good ? Icons.sensors_rounded : Icons.sensors_off_rounded, size: 20, color: look.risk(good ? 'normal' : 'warning')),
+        if (!good) Padding(padding: const EdgeInsets.only(left: 6), child: Text(app.t('नेटवर्क छैन', 'No network'), style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: look.risk('warning')))),
       ])),
     );
   }

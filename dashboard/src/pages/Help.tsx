@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Ambulance, CupSoda, HeartPulse, MapPin, Pill, Tent, Utensils, type LucideIcon } from "lucide-react";
+import { Ambulance, CupSoda, Eye, HeartPulse, MapPin, MessageCircle, Pill, Tent, Utensils, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError, type HelpRequest, type Kind, type Organisation } from "../api.ts";
 import { Button, Card, Empty, Field, Map, Problem, Segments, Sheet, useMe, Wait } from "../ui.tsx";
@@ -15,33 +15,36 @@ export function Help() {
   const { data } = useQuery({ queryKey: ["help"], queryFn: () => api.get<{ requests: HelpRequest[]; organisations: Organisation[] }>("/help") });
   const [tab, setTab] = useState<"new" | "moving" | "done" | "stock">("new");
   const [open, setOpen] = useState<HelpRequest | null>(null);
+  const [talk, setTalk] = useState<string | null>(null);
+  const seen = useMutation({ mutationFn: (id: string) => api.post(`/help/${id}/acknowledge`) });
   const change = useMutation({ mutationFn: ({ id, status }: { id: string; status: "delivered" | "cancelled" }) => api.patch(`/help/${id}`, { status }) });
   if (!data || !me.data) return <Wait />;
   const of = { new: data.requests.filter((h) => h.status === "new"), moving: data.requests.filter((h) => h.status === "on_the_way" || h.status === "delivered"), done: data.requests.filter((h) => h.status === "received" || h.status === "cancelled") };
   const marks = [...of.new, ...of.moving].filter((h) => h.lat !== null).map((h) => ({ id: h.id, lat: h.lat!, lng: h.lng!, text: `${h.name}: ${t(...KIND[h.kind])}`, color: urgent(h.kind) ? "#b91c1c" : h.status === "new" ? "#a84300" : "#0a62ab" }));
-  const list = tab === "stock" ? [] : of[tab];
+  const list = tab === "stock" ? [] : of[tab], talking = data.requests.find((h) => h.id === talk);
   return (
     <div className="space-y-5">
       <h1 className="px-1 text-2xl">{t("मद्दत र राहत", "Help and relief")}</h1>
       <Segments label={t("देखाउनुहोस्", "Show")} value={tab} onChange={setTab} options={[{ value: "new", text: `${t("नयाँ", "New")} ${of.new.length}` }, { value: "moving", text: `${t("बाटोमा", "On the way")} ${of.moving.length}` }, { value: "done", text: `${t("सकियो", "Finished")} ${of.done.length}` }, { value: "stock", text: t("भण्डार", "Stock") }]} />
-      <Problem error={change.error} />
+      <Problem error={change.error ?? seen.error} />
       {tab === "stock" ? <Stock organisations={data.organisations} admin={me.data.me.role === "admin"} /> : (
         <div className={`grid items-start gap-5 ${marks.length ? "xl:grid-cols-[3fr_2fr]" : ""}`}>
           <Card>
-            {list.length ? <ul className="divide-y divide-line">{list.map((h) => <Row key={h.id} h={h} onSend={() => setOpen(h)} onChange={(status) => change.mutate({ id: h.id, status })} />)}</ul>
+            {list.length ? <ul className="divide-y divide-line">{list.map((h) => <Row key={h.id} h={h} onSeen={() => seen.mutate(h.id)} onWrite={() => setTalk(h.id)} onSend={() => setOpen(h)} onChange={(status) => change.mutate({ id: h.id, status })} />)}</ul>
               : <Empty>{{ new: t("नयाँ माग छैन। एपबाट आएपछि यहाँ देखिन्छ।", "No new requests. They appear here when someone asks in the app."), moving: t("अहिले बाटोमा केही छैन।", "Nothing is on the way."), done: t("अहिलेसम्म केही सकिएको छैन।", "Nothing is finished yet.") }[tab]}</Empty>}
           </Card>
           {marks.length > 0 && me.data.ward && <Card title={t("कहाँ कहाँ?", "Where?")} className="xl:sticky xl:top-5"><Map center={[me.data.ward.lat, me.data.ward.lng]} marks={marks} className="h-96" /></Card>}
         </div>
       )}
+      {talking && <Talk h={talking} onClose={() => setTalk(null)} />}
       {open && <SendHelp h={open} organisations={data.organisations} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
-function Row({ h, onSend, onChange }: { h: HelpRequest; onSend: () => void; onChange: (s: "delivered" | "cancelled") => void }) {
+function Row({ h, onSeen, onWrite, onSend, onChange }: { h: HelpRequest; onSeen: () => void; onWrite: () => void; onSend: () => void; onChange: (s: "delivered" | "cancelled") => void }) {
   const { t, area } = useWords();
-  const Icon = ICON[h.kind];
+  const Icon = ICON[h.kind], last = h.messages.at(-1);
   return (
     <li className="flex flex-wrap items-center gap-4 py-4 first:pt-0 last:pb-0">
       <span className={`grid size-12 shrink-0 place-items-center rounded-2xl text-white ${urgent(h.kind) ? "bg-fill-danger" : "bg-fill-accent"}`}><Icon size={24} aria-hidden /></span>
@@ -52,12 +55,28 @@ function Row({ h, onSend, onChange }: { h: HelpRequest; onSend: () => void; onCh
         <p className="text-sm text-soft">{t("दर्ता गरेको टोल", "Registered tole")}: {area(h)}</p>
         {h.note && <p className="font-medium">“{h.note}”</p>}
         {h.special.length > 0 && <p className="text-sm">{h.special.map((s) => t(...SPECIAL[s])).join(", ")}</p>}
+        {h.status === "new" && h.acknowledged_at && <p className="text-sm font-semibold text-safe">{t("परिवारलाई भनियो: वडाले हेर्‍यो", "The family was told: the ward has read it")}</p>}
+        <button type="button" onClick={onWrite} className="mt-1 inline-flex min-h-9 items-center gap-1.5 rounded-full text-left text-sm font-semibold text-accent hover:underline"><MessageCircle size={16} aria-hidden />{last ? `${last.from_ward ? t("वडा", "Ward") : h.name}: ${last.body}` : t("सन्देश पठाउनुहोस्", "Write a message")}</button>
         {h.not_received > 0 && h.status === "new" && <p className="font-semibold text-danger">{t("परिवारले पाएन भन्यो", "The family said it did not arrive")}</p>}
         {h.status !== "new" && <p className={`font-semibold ${h.status === "received" ? "text-safe" : h.status === "delivered" ? "text-warning" : ""}`}>{t(...HELP[h.status])}{h.organisation && `: ${h.organisation}, ${h.qty}`}{h.handled_by && `: ${h.handled_by}`} <span className="font-normal text-soft">{clock(h.updated_at)}</span></p>}
       </div>
-      {h.status === "new" && <div className="flex gap-2"><Button look={urgent(h.kind) ? "danger" : "main"} onClick={onSend}>{urgent(h.kind) ? t("टोली पठाउनुहोस्", "Send a team") : t("सामान पठाउनुहोस्", "Send relief")}</Button><Button look="quiet" onClick={() => onChange("cancelled")}>{t("रद्द", "Cancel")}</Button></div>}
+      {h.status === "new" && <div className="flex flex-wrap gap-2">{!h.acknowledged_at && <Button look="plain" onClick={onSeen}><Eye size={17} />{t("हेर्‍यौँ भन्नुहोस्", "Say we saw it")}</Button>}<Button look={urgent(h.kind) ? "danger" : "main"} onClick={onSend}>{urgent(h.kind) ? t("टोली पठाउनुहोस्", "Send a team") : t("सामान पठाउनुहोस्", "Send relief")}</Button><Button look="quiet" onClick={() => onChange("cancelled")}>{t("रद्द", "Cancel")}</Button></div>}
       {h.status === "on_the_way" && <div className="flex gap-2"><Button look="plain" onClick={() => onChange("delivered")}>{t("पुर्‍याइयो", "Delivered")}</Button><Button look="quiet" onClick={() => onChange("cancelled")}>{t("रद्द", "Cancel")}</Button></div>}
     </li>
+  );
+}
+
+/** The ward and the family write to each other. The family's phone rings for each message. */
+function Talk({ h, onClose }: { h: HelpRequest; onClose: () => void }) {
+  const { t } = useWords();
+  const [body, setBody] = useState("");
+  const send = useMutation({ mutationFn: () => api.post(`/help/${h.id}/messages`, { body }), onSuccess: () => setBody("") });
+  return (
+    <Sheet title={`${h.name}: ${t(...KIND[h.kind])}`} onClose={onClose}>
+      <ul className="mb-4 max-h-80 space-y-2 overflow-y-auto">{h.messages.map((m, i) => <li key={i} className={`w-fit max-w-[85%] rounded-2xl px-3.5 py-2 ${m.from_ward ? "ml-auto bg-fill-accent text-white" : "border border-line bg-field"}`}>{m.body}<span className="block text-xs opacity-75 tabular-nums">{dayClock(m.at)}</span></li>)}{!h.messages.length && <Empty>{t("अहिलेसम्म सन्देश छैन।", "No messages yet.")}</Empty>}</ul>
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); send.mutate(); }}><input className="field" required maxLength={500} autoFocus aria-label={t("सन्देश", "Message")} placeholder={t("जस्तै: छतमा बस्नुहोस्, डुङ्गा आउँदैछ", "For example: stay on the roof, the boat is coming")} value={body} onChange={(e) => setBody(e.target.value)} /><Button type="submit" disabled={send.isPending}>{t("पठाउनुहोस्", "Send")}</Button></form>
+      <Problem error={send.error} />
+    </Sheet>
   );
 }
 

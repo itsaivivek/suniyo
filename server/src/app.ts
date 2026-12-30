@@ -11,6 +11,7 @@ import { config } from "./config.ts";
 import { addressOf, AppError } from "./errors.ts";
 import { adminRoutes } from "./routes/admin.ts";
 import { appRoutes } from "./routes/app.ts";
+import { municipalityRoutes } from "./routes/municipality.ts";
 import { publicRoutes } from "./routes/public.ts";
 import { wardRoutes } from "./routes/ward.ts";
 
@@ -44,6 +45,7 @@ export async function buildApp() {
   await app.register(appRoutes, { prefix: "/api/app" });
   await app.register(wardRoutes, { prefix: "/api/ward" });
   await app.register(adminRoutes, { prefix: "/api/admin" });
+  await app.register(municipalityRoutes, { prefix: "/api/admin" });
   await app.register(publicRoutes);
 
   const site = fileURLToPath(new URL("../../dashboard/dist", import.meta.url));

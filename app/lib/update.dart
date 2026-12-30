@@ -4,18 +4,14 @@ import 'glass.dart';
 import 'native.dart';
 import 'state.dart';
 
-/// The browser downloads the file, then Android asks whether to install it.
-Future<void> downloadUpdate(BuildContext context) async {
-  final opened = await Native.download();
-  if (!opened && context.mounted) tell(context, app.t('ब्राउजर खुलेन। वडाको QR बाट एप डाउनलोड गर्नुहोस्।', 'No browser opened. Download the app from the ward’s QR code.'));
-}
-
-/// On the first screen when the ward's server has a newer app. Not shown during an alert.
+/// The ward's server has a newer app. One press downloads it and opens Android's own question whether to install it.
 class UpdateCard extends StatelessWidget {
-  const UpdateCard({super.key});
+  const UpdateCard({super.key, this.later = true});
+  final bool later;
   @override
-  Widget build(BuildContext context) {
-    final u = app.update!, look = Look.of(context), notes = app.name(u, 'notes');
+  Widget build(BuildContext context) => Live((context) {
+    final u = app.update!, look = Look.of(context), notes = app.name(u, 'notes'), now = app.updating, state = now?['state'];
+    final done = (now?['done'] as num?)?.toDouble() ?? 0;
     return Glass(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
@@ -26,10 +22,18 @@ class UpdateCard extends StatelessWidget {
         Text(app.t('तपाईंसँग ${app.version} छ, नयाँ ${u['version']} हो।', 'You have ${app.version}. The new one is ${u['version']}.'), style: TextStyle(fontSize: 14, color: look.soft)),
         if (notes.isNotEmpty) Text(notes),
         const SizedBox(height: 12),
-        BigButton(app.t('अपडेट गर्नुहोस्', 'Update'), icon: Icons.download_rounded, onPressed: () => downloadUpdate(context)),
-        TextButton(style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48), foregroundColor: look.accent), onPressed: app.updateLater, child: Text(app.t('पछि', 'Later'))),
-        Text(app.t('डाउनलोड भएको फाइल खोलेर “अपडेट” थिच्नुहोस्। तपाईंको विवरण मेटिँदैन।', 'Open the downloaded file and press “Update”. Your details stay.'), style: TextStyle(fontSize: 14, color: look.soft)),
+        if (state == 'download') ...[
+          ClipRRect(borderRadius: BorderRadius.circular(8), child: LinearProgressIndicator(value: done == 0 ? null : done, minHeight: 14, color: look.accent, backgroundColor: look.line)), const SizedBox(height: 8),
+          Text(app.t('डाउनलोड हुँदैछ… ${(done * 100).round()}%', 'Downloading… ${(done * 100).round()}%'), textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
+        ] else if (state == 'allow') ...[
+          Text(app.t('एक पटक अनुमति चाहिन्छ। तलको बटन थिचेर “Allow from this source” खोल्नुहोस्, अनि फर्केर फेरि अपडेट थिच्नुहोस्।', 'One permission is needed. Press the button, turn on “Allow from this source”, come back and press Update again.')), const SizedBox(height: 12),
+          BigButton(app.t('अनुमति दिनुहोस्', 'Give permission'), icon: Icons.settings_rounded, onPressed: () { app.setUpdating(null); Native.allowInstall(); }),
+        ] else ...[
+          if (state == 'failed') Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(app.t('अपडेट भएन। इन्टरनेट हेरेर फेरि गर्नुहोस्।', 'The update did not work. Check the internet and try again.'), style: TextStyle(color: look.risk('danger'), fontWeight: FontWeight.w600))),
+          BigButton(app.t('अपडेट गर्नुहोस्', 'Update'), icon: Icons.download_rounded, onPressed: Native.download),
+          if (later) TextButton(style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48), foregroundColor: look.accent), onPressed: app.updateLater, child: Text(app.t('पछि', 'Later'))),
+        ],
       ]),
     );
-  }
+  });
 }

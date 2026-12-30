@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { sql } from "./db.ts";
 import { announce } from "./live.ts";
+import { tellStaff } from "./notices.ts";
 import { assess, higher, type Forecast, type Risk, type StationNow } from "./risk.ts";
 import { sendSms } from "./senders.ts";
 
@@ -61,7 +62,7 @@ async function linkNewWards() {
     select w.id, s.id from wards w cross join lateral (
       select id, kind, row_number() over (partition by kind order by (lat - w.lat) ^ 2 + (lng - w.lng) ^ 2) as place
         from stations where value is not null and measured_at > now() - interval '6 hours' and (kind = 'rain' or warning_level is not null)) s
-     where w.status = 'approved' and not exists (select 1 from ward_stations x where x.ward_id = w.id)
+     where w.status in ('approved','open','pending') and not exists (select 1 from ward_stations x where x.ward_id = w.id)
        and s.place <= case s.kind when 'river' then 3 else 2 end
     on conflict do nothing`;
 }
@@ -70,7 +71,7 @@ const Weather = z.object({ hourly: z.object({ time: z.array(z.number()), precipi
 const Flow = z.array(z.object({ daily: z.object({ time: z.array(z.string()), river_discharge: z.array(z.number().nullable()) }) }));
 
 export async function refreshForecasts() {
-  const wards = await sql<{ id: string; lat: number; lng: number }[]>`select id, lat, lng from wards where status = 'approved'`;
+  const wards = await sql<{ id: string; lat: number; lng: number }[]>`select id, lat, lng from wards where status in ('approved','open','pending') and (forecast_at is null or forecast_at < now() - interval '10 minutes')`;
   for (const w of wards) {
     const [river] = await sql<{ name: string; lat: number; lng: number }[]>`
       select s.name, s.lat, s.lng from ward_stations x join stations s on s.id = x.station_id
@@ -103,7 +104,7 @@ async function flowAt(lat: number, lng: number) {
 
 export async function assessWards() {
   const wards = await sql<{ id: string; name_en: string; rain_watch_mm: number; forecast: Forecast | null; risk_level: Risk }[]>`
-    select id, name_en, rain_watch_mm, forecast, risk_level from wards where status = 'approved'`;
+    select id, name_en, rain_watch_mm, forecast, risk_level from wards where status in ('approved','open','pending')`;
   for (const w of wards) {
     const stations = await sql<StationNow[]>`
       select s.id, s.kind, s.name, s.warning_level, s.danger_level, s.value, s.official_status, s.measured_at,
@@ -119,6 +120,8 @@ export async function assessWards() {
 }
 // An officer may not be looking at the dashboard. A person still decides whether to alert the ward.
 async function wakeStaff(ward_id: string, ward: string, level: Risk) {
+  await tellStaff(sql, ward_id, { level: level === "danger" ? "danger" : "warning", title_ne: "बाढीको जोखिम बढ्यो", title_en: "The flood risk has risen", body: ward, link: "/" });
+  await tellStaff(sql, null, { level: level === "danger" ? "danger" : "warning", title_ne: "वडामा बाढीको जोखिम बढ्यो", title_en: "The flood risk has risen in a ward", body: ward, link: "/readiness" });
   const staff = await sql<{ phone: string }[]>`select phone from staff where ward_id = ${ward_id} and phone is not null`;
   for (const { phone } of staff) await sendSms(phone, `Suniyo: flood risk for ${ward} is now ${level.toUpperCase()}. Open the dashboard and decide.`).catch(() => {});
 }

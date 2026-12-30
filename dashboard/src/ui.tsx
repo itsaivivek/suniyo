@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import L from "leaflet";
-import { CircleAlert, CircleCheck, Eye, Info, Siren, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { CircleAlert, CircleCheck, Eye, Info, Moon, Siren, Sun, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { api, type Level, type Me, type Risk } from "./api.ts";
+import { setTheme, useDark } from "./theme.ts";
 import { useProblem, useWords } from "./words.tsx";
 
 export const useMe = () => useQuery({ queryKey: ["me"], queryFn: () => api.get<Me>("/me"), staleTime: 60_000, retry: false });
@@ -12,6 +13,18 @@ export const RISK_LOOK: Record<Risk | "info", { icon: LucideIcon; text: string; 
   watch: { icon: Eye, text: "text-watch", fill: "bg-fill-watch" }, warning: { icon: TriangleAlert, text: "text-warning", fill: "bg-fill-warning" },
   danger: { icon: Siren, text: "text-danger", fill: "bg-fill-danger" },
 };
+
+/** Language, and light or night. The same two as in the app. */
+export function LookButtons() {
+  const { t, lang, setLang } = useWords();
+  const dark = useDark();
+  return (
+    <>
+      <button type="button" onClick={() => setLang(lang === "ne" ? "en" : "ne")} lang={lang === "ne" ? "en" : "ne"} className="glass-strong min-h-11 rounded-full px-4 font-semibold hover:text-accent">{lang === "ne" ? "English" : "नेपाली"}</button>
+      <button type="button" onClick={() => setTheme(dark ? "light" : "dark")} aria-label={dark ? t("उज्यालो", "Light mode") : t("रात", "Night mode")} className="glass-strong grid size-11 place-items-center rounded-full hover:text-accent">{dark ? <Sun size={20} /> : <Moon size={20} />}</button>
+    </>
+  );
+}
 
 export function Card({ title, action, className = "", children }: { title?: string; action?: React.ReactNode; className?: string; children: React.ReactNode }) {
   return (
@@ -91,13 +104,17 @@ export function Reach({ people, delivered, seen, answered }: { people: number; d
 }
 
 export interface Mark { id: string; lat: number; lng: number; text: string; color: string }
-export function Map({ center, marks, className = "h-72" }: { center: [number, number]; marks: Mark[]; className?: string }) {
+export function Map({ center, marks, className = "h-72", onPick }: { center: [number, number]; marks: Mark[]; className?: string; onPick?: (lat: number, lng: number) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<{ map: L.Map; layer: L.LayerGroup } | null>(null);
-  const start = useRef(center);
+  const start = useRef(center), pick = useRef(onPick);
+  pick.current = onPick;
+  const [lat, lng] = center;
+  useEffect(() => { if (pick.current) map.current?.map.setView([lat, lng], Math.max(12, map.current.map.getZoom())); }, [lat, lng]);
   useEffect(() => {
     const m = L.map(box.current!, { scrollWheelZoom: false }).setView(start.current, 13);
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "&copy; OpenStreetMap contributors" }).addTo(m);
+    m.on("click", (e) => pick.current?.(e.latlng.lat, e.latlng.lng));
     map.current = { map: m, layer: L.layerGroup().addTo(m) };
     return () => { m.remove(); map.current = null; };
   }, []);

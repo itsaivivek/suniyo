@@ -22,9 +22,20 @@ abstract final class Native {
   /// The newest app the server offers, as text, or null. Asks the server at most twice an hour.
   static Future<String?> update() => _channel.invokeMethod<String>('update');
   static Future<void> updateLater(int code) => _channel.invokeMethod('update_later', code);
-  static Future<bool> download() async => (await _channel.invokeMethod<bool>('download'))!;
+
+  /// Downloads the new app and hands it to Android. How far it is comes as "update" events.
+  static Future<void> download() => _channel.invokeMethod('download');
+  static Future<void> allowInstall() => _channel.invokeMethod('allow_install');
+
+  /// A photo as JPEG, upright and at most [size] pixels, or null when the person went back.
+  static Future<Uint8List?> photo({required bool camera, int size = 1600}) => _channel.invokeMethod<Uint8List>('photo', {'camera': camera, 'size': size});
+
+  /// Ends the siren or the warning sound. The ward's voice follows, if there is one.
   static Future<void> quiet() => _channel.invokeMethod('quiet');
-  static Future<bool> sirenOn() async => (await _channel.invokeMethod<bool>('siren_on'))!;
+  static Future<void> silence() => _channel.invokeMethod('silence');
+
+  /// 'sound', 'voice' or null.
+  static Future<String?> sound() => _channel.invokeMethod<String>('sound');
   static Future<void> lockAgain() => _channel.invokeMethod('lock_again');
   static Future<void> test() => _channel.invokeMethod('test');
   static Future<bool> voice(String alertId) async => (await _channel.invokeMethod<bool>('voice', alertId))!;

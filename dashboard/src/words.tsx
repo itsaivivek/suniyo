@@ -1,11 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import {
   ApiError, type Audience, type HelpStatus, type IdType, type Kind, type Level,
-  type Named, type Reason, type Risk, type Special, type VerificationStatus, type WardStatus,
+  type Named, type PartnerKind, type Reason, type Risk, type Service, type ServiceStatus, type Special, type SupplyItem, type VerificationStatus, type WardStatus,
 } from "./api.ts";
 
 type Lang = "ne" | "en";
-interface Words { lang: Lang; setLang: (l: Lang) => void; t: (ne: string, en: string) => string; name: (x: Named) => string; area: (x: { area_ne: string | null; area_en: string | null }) => string }
+interface Words { lang: Lang; setLang: (l: Lang) => void; t: (ne: string, en: string) => string; name: (x: Named) => string; area: (x: { area_ne: string | null; area_en: string | null; tole?: string }) => string }
 const Context = createContext<Words | null>(null);
 
 export function WordsProvider({ children }: { children: React.ReactNode }) {
@@ -13,7 +13,7 @@ export function WordsProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { localStorage.setItem("lang", lang); document.documentElement.lang = lang; }, [lang]);
   const value = useMemo<Words>(() => {
     const t = (ne: string, en: string) => (lang === "ne" ? ne : en);
-    return { lang, setLang, t, name: (x) => t(x.name_ne, x.name_en || x.name_ne), area: (x) => t(x.area_ne ?? "टोल छैन", x.area_en ?? "No tole") };
+    return { lang, setLang, t, name: (x) => t(x.name_ne, x.name_en || x.name_ne), area: (x) => t(x.area_ne ?? (x.tole || "टोल छैन"), x.area_en ?? (x.tole || "No tole")) };
   }, [lang]);
   return <Context value={value}>{children}</Context>;
 }
@@ -29,7 +29,19 @@ export const MESSAGE: Record<string, Pair> = {
   queued: ["पालोमा", "Waiting"], sending: ["पठाउँदै", "Sending"], sent: ["पठाइयो", "Sent"], answered: ["उठायो", "Answered"], no_answer: ["उठाएन", "No answer"], failed: ["गएन", "Failed"],
   not_connected: ["जोडिएको छैन", "Not connected"], sample: ["नमुना, पठाइएन", "Sample, not sent"], cancelled: ["रद्द", "Cancelled"],
 };
+export const SERVICE: Record<Service, Pair> = {
+  rescue_team: ["उद्धार टोली", "Rescue team"], medical_team: ["स्वास्थ्य टोली", "Medical team"], boat: ["डुङ्गा", "Boats"], food: ["खाना", "Food"], water: ["पिउने पानी", "Drinking water"], shelter: ["त्रिपाल", "Tarpaulins"],
+  medicine: ["औषधि", "Medicine"], blanket: ["कम्बल", "Blankets"], equipment: ["डोजर, उपकरण", "Machines and tools"], road: ["बाटो खोल्ने", "Clear a road"], other: ["अरू", "Something else"],
+};
+export const SERVICE_STATUS: Record<ServiceStatus, Pair> = { new: ["जवाफ पर्खिँदै", "Waiting for an answer"], accepted: ["स्वीकृत, व्यवस्था हुँदै", "Accepted, being arranged"], sent: ["पठाइयो", "Sent"], done: ["वडाले पायो", "The ward has it"], declined: ["मिलाउन सकिएन", "Could not be done"] };
+export const ITEM: Record<SupplyItem, Pair> = { food: ["खाना (प्याकेट)", "Food (packs)"], water: ["पानी (लिटर)", "Water (litres)"], shelter: ["त्रिपाल", "Tarpaulins"], medicine: ["औषधि किट", "Medicine kits"], blanket: ["कम्बल", "Blankets"], clothes: ["लुगा", "Clothes"], life_jacket: ["लाइफ ज्याकेट", "Life jackets"], boat: ["डुङ्गा", "Boats"], hygiene: ["सरसफाइ किट", "Hygiene kits"] };
+export const PARTNER: Record<PartnerKind, Pair> = { red_cross: ["रेडक्रस", "Red Cross"], scout: ["स्काउट", "Scouts"], security: ["सेना / प्रहरी", "Army / police"], ngo: ["सामाजिक संस्था", "NGO"], government: ["सरकारी निकाय", "Government"], private: ["निजी / व्यवसायी", "Company"], other: ["अरू", "Other"] };
+export const CHECK: Record<string, Pair> = {
+  shelters: ["सुरक्षित ठाउँ तयार छन्", "Safe places are ready"], boats: ["डुङ्गा र उद्धार सामान जाँचियो", "Boats and rescue tools checked"], volunteers: ["स्वयंसेवक र टोली तयार छन्", "Volunteers and teams are ready"], drill: ["वडामा अभ्यास गरियो", "Wards held a practice"],
+  drains: ["नाला र तटबन्ध सफा गरियो", "Drains and river walls cleaned"], contacts: ["आपतकालीन फोन नम्बर जाँचियो", "Emergency numbers checked"], health: ["स्वास्थ्य चौकी र एम्बुलेन्स तयार छन्", "Health posts and ambulances ready"], stock: ["राहत सामान पुग्दो छ", "Enough relief goods in store"],
+};
 export const WARD_STATUS: Record<WardStatus, Pair> = {
+  open: ["कार्यालय जोडिएको छैन", "Office has not joined"],
   pending: ["समीक्षा बाँकी", "Pending review"], approved: ["स्वीकृत", "Approved"], rejected: ["अस्वीकृत", "Rejected"], suspended: ["निलम्बित", "Suspended"],
 };
 export const VERIFICATION: Record<VerificationStatus, Pair> = {
@@ -64,12 +76,13 @@ export function useReason() {
 }
 
 const ERRORS: Record<string, Pair> = {
+  FROM_OR_TO: ["कसबाट वा कसलाई छान्नुहोस्।", "Choose from whom or to whom."],
   WRONG_LOGIN: ["इमेल वा पासवर्ड मिलेन।", "The email or password is not right."],
   TOO_MANY: ["धेरै पटक प्रयास भयो। केही मिनेटपछि फेरि गर्नुहोस्।", "Too many tries. Wait a few minutes."],
   WAIT_A_MINUTE: ["एक मिनेटपछि फेरि प्रयास गर्नुहोस्।", "Wait a minute, then try again."],
   WRONG_CODE: ["SMS कोड मिलेन। फेरि हेर्नुहोस्।", "The SMS code is not right. Check again."],
   NOBODY_HERE: ["यो ठाउँमा कोही दर्ता छैन।", "Nobody is registered in this group."],
-  NOT_ENOUGH_STOCK: ["यो संस्थासँग यति सामान छैन।", "This organisation does not have this many."],
+  NOT_ENOUGH_STOCK: ["भण्डारमा यति सामान छैन।", "There are not this many in store."],
   CHOOSE_ORGANISATION: ["संस्था र संख्या छान्नुहोस्।", "Choose the organisation and the amount."],
   CHOOSE_CHANNEL: ["SMS वा फोन कल मध्ये कम्तीमा एक छान्नुहोस्।", "Choose SMS, phone call, or both."],
   WHO_GOES: ["को जाँदैछ लेख्नुहोस्।", "Write who is going."],

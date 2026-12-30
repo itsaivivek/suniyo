@@ -68,7 +68,7 @@ class AlertScreen extends StatefulWidget {
 }
 
 class _AlertScreenState extends State<AlertScreen> {
-  bool siren = false;
+  String? sound; // 'sound': siren or warning. 'voice': the ward speaks
   bool steady = false; // no answers in the first second: a finger may already be on its way to something else
   Timer? _watch;
   @override
@@ -81,9 +81,9 @@ class _AlertScreenState extends State<AlertScreen> {
   }
 
   Future<void> _look() async {
-    final on = await Native.sirenOn();
+    final on = await Native.sound();
     final now = (_watch?.tick ?? 0) >= 1;
-    if (mounted && (on != siren || now != steady)) setState(() { siren = on; steady = now; });
+    if (mounted && (on != sound || now != steady)) setState(() { sound = on; steady = now; });
   }
 
   @override
@@ -94,7 +94,7 @@ class _AlertScreenState extends State<AlertScreen> {
   }
 
   Future<void> _listen(Json a) async {
-    setState(() => siren = false);
+    setState(() => sound = null);
     if (a['has_voice'] == true && await Native.voice(widget.id)) return;
     if (!mounted) return;
     final ok = await Native.speak('${app.name(a, 'title')}। ${app.name(a, 'body')}', app.language);
@@ -125,11 +125,12 @@ class _AlertScreenState extends State<AlertScreen> {
                 const SizedBox(height: 22),
                 if (!app.isActive(a)) Text(a['cancelled_at'] != null ? app.t('वडाले यो सूचना रोकिसक्यो।', 'The ward has stopped this alert.') : app.t('यो सूचनाको समय सकियो।', 'This alert has expired.'), style: white.copyWith(fontWeight: FontWeight.w800)) else IgnorePointer(ignoring: !steady, child: Answers(a)),
                 const SizedBox(height: 18),
-                if (siren) Padding(padding: const EdgeInsets.only(bottom: 10), child: OutlinedButton.icon(style: outlined, onPressed: () { Native.quiet(); setState(() => siren = false); }, icon: const Icon(Icons.volume_off_rounded), label: Text(app.t('साइरन बन्द गर्नुहोस्', 'Stop the siren')))),
-                OutlinedButton.icon(style: outlined, onPressed: () => _listen(a), icon: const Icon(Icons.volume_up_rounded), label: Text(a['has_voice'] == true ? app.t('वडाको आवाज सुन्नुहोस्', 'Listen to the ward') : app.t('सुन्नुहोस्', 'Listen'))),
+                if (sound == 'sound') Padding(padding: const EdgeInsets.only(bottom: 10), child: OutlinedButton.icon(style: outlined, onPressed: () { Native.quiet(); _look(); }, icon: const Icon(Icons.volume_off_rounded), label: Text(a['has_voice'] == true ? app.t('आवाज रोकेर वडाको कुरा सुन्नुहोस्', 'Stop the sound and hear the ward') : app.t('आवाज बन्द गर्नुहोस्', 'Stop the sound')))),
+                if (sound == 'voice') OutlinedButton.icon(style: outlined, onPressed: () { Native.silence(); setState(() => sound = null); }, icon: const Icon(Icons.stop_circle_outlined), label: Text(app.t('वडा बोल्दैछ। रोक्नुहोस्', 'The ward is speaking. Stop')))
+                else OutlinedButton.icon(style: outlined, onPressed: () => _listen(a), icon: const Icon(Icons.volume_up_rounded), label: Text(a['has_voice'] == true ? app.t('वडाको आवाज सुन्नुहोस्', 'Listen to the ward') : app.t('सुन्नुहोस्', 'Listen'))),
                 if (level == 'danger' || level == 'warning') ...[
                   const SizedBox(height: 22),
-                  Text(app.t('नजिकको आश्रयस्थल', 'Shelters'), style: white.copyWith(fontWeight: FontWeight.w800)),
+                  Text(app.t('सुरक्षित ठाउँ', 'Safe places'), style: white.copyWith(fontWeight: FontWeight.w800)),
                   for (final s in (app.home!['shelters'] as List).cast<Json>()) Padding(padding: const EdgeInsets.only(top: 10), child: OutlinedButton.icon(style: outlined, onPressed: s['lat'] == null ? null : () => Native.map((s['lat'] as num).toDouble(), (s['lng'] as num).toDouble(), app.name(s)), icon: const Icon(Icons.place_outlined), label: Text(app.name(s)))),
                 ],
               ]),

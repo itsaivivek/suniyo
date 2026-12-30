@@ -60,7 +60,6 @@ export function Campaigns() {
   const { stats, campaigns } = data;
   const { connected, public_url } = me.data;
   const installUrl = `${public_url}/get`;
-  const registerUrl = `${public_url}/register`;
   const pct = stats.verified ? Math.round((100 * stats.verified_with_app) / stats.verified) : 0;
 
   const templates = [
@@ -74,8 +73,8 @@ export function Campaigns() {
     {
       label: t("नागरिकता/NID प्रमाणित", "Verify Citizenship/NID"),
       title: t("बासिन्दा प्रमाणीकरण अभियान", "Resident verification drive"),
-      ne: `कृपया आफ्नो नागरिकता वा NID अपलोड गरी वडामा दर्ता प्रमाणित गर्नुहोस्: ${registerUrl}`,
-      en: `Please upload your Citizenship or NID to verify your ward residence: ${registerUrl}`,
+      ne: `सुनियो एप खोलेर “म” मा गई नागरिकता वा NID को फोटो पठाउनुहोस्। एप: ${installUrl}`,
+      en: `Open the Suniyo app, go to “Me” and send a photo of your citizenship or NID. App: ${installUrl}`,
       audience: "unverified" as Audience,
     },
     {
